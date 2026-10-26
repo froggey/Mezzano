@@ -164,6 +164,20 @@
 (defconstant +acpi-iapc-boot-arch-pcie-aspm-controls+   #x0010)
 (defconstant +acpi-iapc-boot-arch-cmos-rtc-not-present+ #x0020)
 
+(define-acpi-table (dmar "DMAR")
+    ((host-address-width 36 :ub8)
+     (flags              37 :ub8)))
+
+(defconstant +acpi-dmar-flag-x2apic-opt-out+ #x02)
+
+(defun acpi-x2apic-opt-out-p ()
+  "Return true if the ACPI DMAR table sets X2APIC_OPT_OUT."
+  (let ((dmar (acpi-get-table 'acpi-dmar-table-p)))
+    (and dmar
+         (acpi-dmar-table-flags dmar)
+         (logtest (acpi-dmar-table-flags dmar)
+                  +acpi-dmar-flag-x2apic-opt-out+))))
+
 (defun acpi-8042-present ()
   "Return t if an 8042 PS/2 controller is present according to ACPI tables."
   (let ((fadt (acpi-get-table 'acpi-fadt-table-p)))
@@ -380,12 +394,19 @@
              (:area :wired))
   address)
 
+(defstruct (acpi-madt-processor-x2apic
+             (:area :wired))
+  x2apic-id
+  flags
+  acpi-processor-uid)
+
 (defconstant +acpi-madt-type-processor-lapic+           0)
 (defconstant +acpi-madt-type-ioapic+                    1)
 (defconstant +acpi-madt-type-interrupt-source-override+ 2)
 (defconstant +acpi-madt-type-nmi-source+                3)
 (defconstant +acpi-madt-type-lapic-nmi+                 4)
 (defconstant +acpi-madt-type-lapic-address-override+    5)
+(defconstant +acpi-madt-type-processor-x2apic+          9)
 
 (defun madt-entry-minimum-length (type)
   (case type
@@ -394,7 +415,8 @@
     (#.+acpi-madt-type-interrupt-source-override+ 10)
     (#.+acpi-madt-type-nmi-source+                8)
     (#.+acpi-madt-type-lapic-nmi+                 6)
-    (#.+acpi-madt-type-lapic-address-override+    12)))
+    (#.+acpi-madt-type-lapic-address-override+    12)
+    (#.+acpi-madt-type-processor-x2apic+          16)))
 
 (defun read-acpi-madt-table (address)
   (let ((table (make-acpi-madt-table :address address))
@@ -461,7 +483,12 @@
                      :lapic-lintn (physical-memref-unsigned-byte-8 (+ address offset 5))))
                    (#.+acpi-madt-type-lapic-address-override+
                     (make-acpi-madt-lapic-address-override
-                     :address (physical-memref-unsigned-byte-64 (+ address offset 4)))))))
+                     :address (physical-memref-unsigned-byte-64 (+ address offset 4))))
+                   (#.+acpi-madt-type-processor-x2apic+
+                    (make-acpi-madt-processor-x2apic
+                     :x2apic-id (physical-memref-unsigned-byte-32 (+ address offset 4))
+                     :flags (physical-memref-unsigned-byte-32 (+ address offset 8))
+                     :acpi-processor-uid (physical-memref-unsigned-byte-32 (+ address offset 12)))))))
            (when entry
              (setf (svref (acpi-madt-table-controllers table) current) entry)
              (incf current))
@@ -476,6 +503,8 @@
        (read-acpi-madt-table address))
       (#x50434146 ; FACP
        (read-acpi-fadt-table address))
+      (#x52414D44 ; DMAR
+       (read-acpi-dmar-table address))
       (t
        ;; Unknown table, just read the table header.
        (let ((header (make-acpi-table-header :address address)))
