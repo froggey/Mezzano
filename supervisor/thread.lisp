@@ -138,6 +138,9 @@ can be reprotected.")
   ;; TLAB (Thread-Local Allocation Buffer) bump pointer and limit.
   (tlab-bump 0)
   (tlab-limit 0)
+  ;; Untagged, aligned virtual addresses. These are not GC roots.
+  (cons-tlab-bump 0 :type (unsigned-byte 64))
+  (cons-tlab-limit 0 :type (unsigned-byte 64))
   ;; Per-thread allocation meter.
   (bytes-consed 0)
   ;; Slots used as part of the multiple-value return convention.
@@ -815,6 +818,31 @@ not and WAIT-P is false."
      #'dx-lambda))
 
 ;;; Foothold management.
+
+(defun rewind-wired-restart-region (thread)
+  ;; Rewind wired :restart regions before injecting a foothold or pager call
+  ;; so an interrupted allocator won't later publish a stale TLAB bump pointer.
+  (let ((pc (thread-state-rip thread)))
+    (when (not (<= sys.int::*wired-function-area-limit* pc
+                   (1- sys.int::*function-area-base*)))
+      (return-from rewind-wired-restart-region))
+    (let ((function (sys.int::return-address-to-function pc)))
+      (when (not (sys.int::%object-of-type-p function sys.int::+object-tag-function+))
+        (return-from rewind-wired-restart-region))
+      (let* ((base (logand (sys.int::lisp-object-address function) -16))
+             (offset (- pc base))
+             (restart-offset nil))
+        (block nil
+          ;; MAP-FUNCTION-GC-METADATA passes 12 positional args; only START and RESTART matter.
+          (flet ((entry (start a b c d e f g h i j restart)
+                   (declare (ignore a b c d e f g h i j))
+                   (when (< offset start)
+                     (return))
+                   (setf restart-offset (and restart start))))
+            (declare (dynamic-extent #'entry))
+            (sys.int::map-function-gc-metadata #'entry function)))
+        (when restart-offset
+          (setf (thread-state-rip thread) (+ base restart-offset)))))))
 
 (defmacro without-footholds (&body body)
   (let ((thread (gensym))
