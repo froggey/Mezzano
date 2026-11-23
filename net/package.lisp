@@ -97,6 +97,9 @@
            #:tcp-connection-remote-port
            #:tcp-connection-remote-ip
            #:tcp-connection-timeout
+           #:tcp-connection-connected-event
+           #:tcp-connection-receive-event
+           #:tcp-connection-send-event
            #:tcp-stream-connection
            #:network-error
            #:connection-error

@@ -911,7 +911,7 @@ Set to a value near 2^32 to test SND sequence number wrapping.")
     (when condition
       (error condition))))
 
-(defun tcp-connect (ip port &key persist timeout)
+(defun tcp-connect (ip port &key persist timeout (wait-p t))
   (let* ((interface (nth-value 1 (mezzano.network.ip:ipv4-route ip)))
          (source-address (mezzano.network.ip:ipv4-interface-address interface))
          (source-port (allocate-local-tcp-port source-address ip port))
@@ -940,9 +940,10 @@ Set to a value near 2^32 to test SND sequence number wrapping.")
        (arm-retransmit-timer connection)
        (arm-timeout-timer *tcp-connect-timeout* connection))
      net::*network-serial-queue*)
-    (sync:event-wait (tcp-connection-connected-event connection))
-    (with-tcp-connection-locked connection
-      (check-connection-error connection))
+    (when wait-p
+      (sync:event-wait (tcp-connection-connected-event connection))
+      (with-tcp-connection-locked connection
+        (check-connection-error connection)))
     connection))
 
 (defun subseq-ub8 (sequence start &optional end)
