@@ -137,6 +137,13 @@
               (not (symbol-constant-p (second symbol)))
               (eql (symbol-type (second symbol)) 't))
          `(setf (symbol-value-cell-value (symbol-global-value-cell ',(second symbol))) ,value))
+        ((and (typep symbol '(cons (eql quote) (cons symbol null)))
+              (not (symbol-constant-p (second symbol))))
+         ;; Open-code proclaimed types so early boot does not call the paged
+         ;; TYPEP before the pager is available.
+         `(progn
+            (assert (typep ,value ',(symbol-type (second symbol))))
+            (setf (symbol-value-cell-value (symbol-global-value-cell ,symbol)) ,value)))
         (t
          whole)))
 
