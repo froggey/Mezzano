@@ -112,14 +112,14 @@
     (when (not layout)
       (let ((direct-slots (getf initargs :direct-slots)))
         (setf layout (append (loop
-                                for direct-slot in direct-slots
-                                when (eql (getf direct-slot :allocation :instance) :instance)
-                                collect (getf direct-slot :name))
-                             (loop
-                                for super in (getf initargs :direct-superclasses)
+                                for super in (reverse (getf initargs :direct-superclasses))
                                 append (loop
                                           for slot-name across (compute-primordial-slot-layout environment super)
-                                          collect slot-name))))
+                                          collect slot-name))
+                             (loop
+                                for direct-slot in direct-slots
+                                when (eql (getf direct-slot :allocation :instance) :instance)
+                                collect (getf direct-slot :name))))
         ;; Duplicate or overridden slots are not implemented.
         ;;(format t "~S: ~:S~%" class-name layout)
         (assert (eql (length layout)
@@ -292,7 +292,7 @@
                       for c in precedence-list
                       appending (primordial-slot-value c (env:translate-symbol environment 'mezzano.clos::direct-slots))))
          (all-names (remove-duplicates
-                     (loop for c in precedence-list
+                     (loop for c in (reverse precedence-list)
                            for direct-slots = (primordial-slot-value c (env:translate-symbol environment 'mezzano.clos::direct-slots))
                            append (loop for def in direct-slots
                                         collect (primordial-slot-value def (env:translate-symbol environment 'mezzano.clos::name))))
