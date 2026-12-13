@@ -60,7 +60,7 @@
                            (ast-value (third (ast-arguments initform))))
                           'character))
                 ;; Initial element should be known and of the right type.
-
+                (typep (fifth (ast-arguments initform)) 'ast-quote)
                 (typep (ast-value (fifth (ast-arguments initform)))
                        (sys.int::specialized-array-definition-type
                         (ast-value (third (ast-arguments initform)))))
