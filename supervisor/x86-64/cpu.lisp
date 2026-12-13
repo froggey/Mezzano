@@ -45,6 +45,8 @@
 (defconstant +lapic-svr-enable+ #x100)
 (defconstant +lapic-lvt-mask+ #x10000)
 
+(defconstant +lapic-icr-delivery-pending+ #x1000)
+
 (defconstant +ipi-type-fixed+ 0)
 (defconstant +ipi-type-lowest-priority+ 1)
 (defconstant +ipi-type-smi+ 2)
@@ -165,6 +167,10 @@ The bootloader is loaded to #x7C00, so #x7000 should be safe.")
   (setf (lapic-reg +lapic-reg-eoi+) 0))
 
 (defun send-ipi (target type vector)
+  ;; Wait for the previous send to complete.
+  (loop while (logtest +lapic-icr-delivery-pending+
+	                   (lapic-reg +lapic-reg-interrupt-command-low+))
+	    do (sys.int::cpu-relax))
   (setf (lapic-reg +lapic-reg-interrupt-command-high+) (ash target 24))
   ;; Send: No shorthand, edge triggered, assert, physical dest.
   (setf (lapic-reg +lapic-reg-interrupt-command-low+) (logior #x4000
@@ -1009,11 +1015,14 @@ This is a one-shot timer and must be reset after firing."
   (setf (physical-memref-t (+ +ap-trampoline-physical-address+ +ap-bootstrap-cpu-vector-offset+))
         cpu)
   (let ((boot-vector (ash +ap-trampoline-physical-address+ -12)))
-    (send-ipi (x86-64-cpu-apic-id cpu) +ipi-type-init+ 0)
+    (safe-without-interrupts (cpu)
+      (send-ipi (x86-64-cpu-apic-id cpu) +ipi-type-init+ 0))
     (safe-sleep 0.01) ; 10ms
-    (send-ipi (x86-64-cpu-apic-id cpu) +ipi-type-sipi+ boot-vector)
+    (safe-without-interrupts (cpu)
+      (send-ipi (x86-64-cpu-apic-id cpu) +ipi-type-sipi+ boot-vector))
     (safe-sleep 0.0002) ; 200μs.
-    (send-ipi (x86-64-cpu-apic-id cpu) +ipi-type-sipi+ boot-vector)
+    (safe-without-interrupts (cpu)
+      (send-ipi (x86-64-cpu-apic-id cpu) +ipi-type-sipi+ boot-vector))
     (safe-sleep 0.0002))
   ;; Wait for the CPU to come up.
   (let ((start-time (get-internal-run-time)))
