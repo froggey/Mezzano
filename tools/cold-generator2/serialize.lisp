@@ -558,6 +558,16 @@ Must not call SERIALIZE-OBJECT."))
             (gethash key (image-dedup-table image)) existing))
     existing))
 
+(defmethod allocate-object ((object ratio) image environment)
+  (allocate 3 image :general sys.int::+tag-object+))
+
+(defmethod initialize-object ((object ratio) value image environment)
+  (initialize-object-header image value sys.int::+object-tag-ratio+ 0)
+  (setf (object-slot image value sys.int::+ratio-numerator+)
+	    (serialize-object (numerator object) image environment))
+  (setf (object-slot image value sys.int::+ratio-denominator+)
+	    (serialize-object (denominator object) image environment)))
+
 (defmethod allocate-object ((object cross-support::cross-complex-short-float) image environment)
   (allocate 2 image :general sys.int::+tag-object+))
 

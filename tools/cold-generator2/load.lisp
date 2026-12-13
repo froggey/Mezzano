@@ -289,6 +289,10 @@
           ;; Values are just values & don't need any load-time work.
           nil)))
      (values nil t))
+    (#.sys.int::+llf-ratio+
+     (let* ((numerator (load-integer loader))
+            (denominator (load-integer loader)))
+       (/ numerator denominator)))
     (#.sys.int::+llf-complex-rational+
      (let* ((realpart-numerator (load-integer loader))
             (realpart-denominator (load-integer loader))
