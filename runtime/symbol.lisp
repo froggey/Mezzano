@@ -139,11 +139,10 @@
          `(setf (symbol-value-cell-value (symbol-global-value-cell ',(second symbol))) ,value))
         ((and (typep symbol '(cons (eql quote) (cons symbol null)))
               (not (symbol-constant-p (second symbol))))
-         ;; Open-code proclaimed types so early boot does not call the paged
-         ;; TYPEP before the pager is available.
-         `(progn
-            (assert (typep ,value ',(symbol-type (second symbol))))
-            (setf (symbol-value-cell-value (symbol-global-value-cell ,symbol)) ,value)))
+         (let ((value-sym (gensym "VALUE")))
+           `(let ((,value-sym ,value))
+              (assert (typep ,value-sym ',(symbol-type (second symbol))))
+              (setf (symbol-value-cell-value (symbol-global-value-cell ,symbol)) ,value-sym))))
         (t
          whole)))
 
@@ -163,9 +162,10 @@
          `(setf (%atomic-symbol-value-cell-value (symbol-global-value-cell ,symbol) ,order) ,value))
         ((and (typep symbol '(cons (eql quote) (cons symbol null)))
               (not (symbol-constant-p (second symbol))))
-         `(progn
-            (assert (typep ,value ',(symbol-type (second symbol))))
-            (setf (%atomic-symbol-value-cell-value (symbol-global-value-cell ,symbol) ,order) ,value)))
+         (let ((value-sym (gensym "VALUE")))
+           `(let ((,value-sym ,value))
+              (assert (typep ,value-sym ',(symbol-type (second symbol))))
+              (setf (%atomic-symbol-value-cell-value (symbol-global-value-cell ,symbol) ,order) ,value-sym))))
         (t
          whole)))
 
@@ -183,10 +183,11 @@
                         ,old ,new ,so ,fo))
         ((and (typep symbol '(cons (eql quote) (cons symbol null)))
               (not (symbol-constant-p (second symbol))))
-         `(progn
-            (assert (typep ,new ',(symbol-type (second symbol))))
-            (sys.int::cas (symbol-value-cell-value (symbol-global-value-cell ',(second symbol)))
-                          ,old ,new ,so ,fo)))
+         (let ((new-value-sym (gensym "NEW-VALUE")))
+           `(let ((,new-value-sym ,new))
+              (assert (typep ,new-value-sym ',(symbol-type (second symbol))))
+              (sys.int::cas (symbol-value-cell-value (symbol-global-value-cell ',(second symbol)))
+                            ,old ,new-value-sym ,so ,fo))))
         (t
          whole)))
 
