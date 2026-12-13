@@ -36,7 +36,7 @@
                        :destination result
                        :source value)))
 
-(define-builtin sys.int::%cas-cons-car ((cons old new) (:z result))
+(define-builtin sys.int::%cas-cons-car ((cons old new success-order failure-order) (:z result))
   (emit (make-instance 'x86-cmpxchg-instruction
                        :object cons
                        :displacement (- sys.int::+tag-cons+)
@@ -46,7 +46,7 @@
                        :result result
                        :prefix '(lap:lock))))
 
-(define-builtin sys.int::%cas-cons-cdr ((cons old new) (:z result))
+(define-builtin sys.int::%cas-cons-cdr ((cons old new success-order failure-order) (:z result))
   (emit (make-instance 'x86-cmpxchg-instruction
                        :object cons
                        :displacement (+ (- sys.int::+tag-cons+) 8)
@@ -56,7 +56,7 @@
                        :result result
                        :prefix '(lap:lock))))
 
-(define-builtin sys.int::%xchg-car ((cons new) result)
+(define-builtin sys.int::%xchg-car ((cons new order) result)
   (emit (make-instance 'x86-atomic-instruction
                        :opcode 'lap:xchg64
                        :object cons
@@ -65,7 +65,7 @@
                        :rhs new
                        :result result)))
 
-(define-builtin sys.int::%xchg-cdr ((cons new) result)
+(define-builtin sys.int::%xchg-cdr ((cons new order) result)
   (emit (make-instance 'x86-atomic-instruction
                        :opcode 'lap:xchg64
                        :object cons
