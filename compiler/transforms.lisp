@@ -633,7 +633,7 @@
 
 (define-transform float ((number single-float) (prototype double-float))
     ((:optimize (= safety 0) (= speed 3)))
-  `(the single-float
+  `(the double-float
         (call mezzano.runtime::%%coerce-single-float-to-double-float ,number)))
 
 (define-transform float ((number double-float) (prototype double-float))
