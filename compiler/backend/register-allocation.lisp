@@ -744,28 +744,25 @@
        (cond ((eql (ir:branch-true-target terminator) target)
               (setf (ir:branch-true-target terminator) l))
              (t
-              (setf (ir:branch-false-target terminator) l)))
-       (ir:insert-before backend-function target l))
+              (setf (ir:branch-false-target terminator) l))))
       (ir:switch-instruction
+       (assert (member target (ir:switch-targets terminator)))
        (do ((i (ir:switch-targets terminator)
                (rest i)))
            ((endp i))
          (when (eql (first i) target)
-           (ir:insert-before backend-function target l)
-           (setf (first i) l)
-           (return))))
+           (setf (first i) l))))
       (mezzano.compiler.backend.x86-64::x86-branch-instruction
        (cond ((eql (mezzano.compiler.backend.x86-64::x86-branch-true-target terminator) target)
               (setf (mezzano.compiler.backend.x86-64::x86-branch-true-target terminator) l))
              (t
-              (setf (mezzano.compiler.backend.x86-64::x86-branch-false-target terminator) l)))
-       (ir:insert-before backend-function target l))
+              (setf (mezzano.compiler.backend.x86-64::x86-branch-false-target terminator) l))))
       (mezzano.compiler.backend.arm64::arm64-branch-instruction
        (cond ((eql (mezzano.compiler.backend.arm64::arm64-branch-true-target terminator) target)
               (setf (mezzano.compiler.backend.arm64::arm64-branch-true-target terminator) l))
              (t
-              (setf (mezzano.compiler.backend.arm64::arm64-branch-false-target terminator) l)))
-       (ir:insert-before backend-function target l)))
+              (setf (mezzano.compiler.backend.arm64::arm64-branch-false-target terminator) l)))))
+    (ir:insert-before backend-function target l)
     (ir:insert-after backend-function l (make-instance 'ir:jump-instruction :target target :values '()))
     l))
 
