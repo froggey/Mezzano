@@ -754,6 +754,7 @@ TLB shootdown must be protected by the VM lock."
 (defun lapic-setup ()
   (setf (lapic-reg +lapic-reg-lvt-error+) +lapic-vector-err+)
   ;; Configure timer to divide by 16
+  (setf (lapic-reg +lapic-reg-timer-initial-count+) 0)
   (setf (lapic-reg +lapic-reg-lvt-timer+) +lapic-vector-timer+)
   (setf (lapic-reg +lapic-reg-timer-divide-configuration+) #x03)
   ;; Enable LAPIC
