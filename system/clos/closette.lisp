@@ -1877,11 +1877,11 @@ has only has class specializer."
                      (mezzano.extensions:make-weak-pointer dependent)
                      dependent)
     for dependents = (std-slot-value metaobject 'dependents)
-    until (loop for enry in dependents
-                  thereis (if (mezzano.extensions:weak-pointer-p entry)
-                              (eql (mezzano.extensions:weak-pointer-value entry)
+    until (loop for existing in dependents
+                  thereis (if (mezzano.extensions:weak-pointer-p existing)
+                              (eql (mezzano.extensions:weak-pointer-value existing)
                                    dependent)
-                              (eql entry dependent)))
+                              (eql existing dependent)))
     until (eq (mezzano.extensions:cas
                (std-slot-value metaobject 'dependents)
 	           dependents
@@ -1897,9 +1897,9 @@ has only has class specializer."
     for dependents = (std-slot-value metaobject 'dependents)
     for new = (remove-if (lambda (entry)
                            (if (mezzano.extensions:weak-pointer-p entry)
-                               (or (not entry) ; clean up dead entries
-                                   (eql (mezzano.extensions:weak-pointer-value entry)
-                                        dependent))
+                               (let ((value (mezzano.extensions:weak-pointer-value entry)))
+                                 (or (null value) ; clean up dead entries
+                                   (eql value dependent)))
                                (eql entry dependent)))
                          dependents)
     until (eq (mezzano.extensions:cas
