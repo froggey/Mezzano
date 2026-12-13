@@ -50,7 +50,7 @@
            ;; and one integer subtract of the bias later, we have our final float!
            (setf o (- fu denorm-magicu)))
           (t
-           (let ((mant-odd (logand (ash fu 13) 1))) ; resulting mantissa is odd
+           (let ((mant-odd (logand (ash fu -13) 1))) ; resulting mantissa is odd
              ;; update exponent, rounding bias part 1
              (incf fu (+ (ash (- 15 127) 23) #xfff))
              ;; rounding bias part 2

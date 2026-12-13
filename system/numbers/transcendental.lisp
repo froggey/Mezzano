@@ -3,11 +3,22 @@
 (defconstant pi 3.14159265358979323846264338327950288419716939937511d0)
 
 (defun expt (base power)
+  (check-type base number)
   (etypecase power
     (integer
      (cond ((minusp power)
             (/ (expt base (- power))))
-           (t (let ((accum 1))
+           (t (let ((accum (cond ((complexp base)
+	                              (complex (if (floatp (realpart base))
+	                                           (float 1 (realpart base))
+	                                           1)
+	                                       (if (floatp (imagpart base))
+	                                           (float 0 (imagpart base))
+	                                           0)))
+                                 ((floatp base)
+                                  (float 1 base))
+                                 (t
+                                  1))))
                 (dotimes (i power accum)
                   (setf accum (* accum base)))))))
     (float
@@ -20,7 +31,7 @@
            (t
             ;; Slower...
             (exp (* power (log base))))))
-    (ratio (exp (* power (log base))))))
+    ((or ratio complex) (exp (* power (log base))))))
 
 (defun phase (number)
   (atan (imagpart number) (realpart number)))
@@ -386,7 +397,7 @@
 (defun log (number &optional base)
   (cond (base
          (/ (log number) (log base)))
-        ((complexp number)
+        ((or (complexp number) (minusp number))
          (mezzano.internals.numbers.complex:complex-log-e number))
         (t
          (log-e number))))

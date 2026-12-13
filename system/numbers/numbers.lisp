@@ -46,8 +46,8 @@
 (defconstant most-positive-short-float (%integer-as-short-float #x7BFF))
 (defconstant least-positive-short-float (%integer-as-short-float #x0001))
 (defconstant least-positive-normalized-short-float (%integer-as-short-float #x0400))
-(defconstant short-float-epsilon (%integer-as-short-float #x6801))
-(defconstant short-float-negative-epsilon (%integer-as-short-float #x6001))
+(defconstant short-float-epsilon (%integer-as-short-float #x1001))
+(defconstant short-float-negative-epsilon (%integer-as-short-float #x0C01))
 (defconstant short-float-negative-infinity (%integer-as-short-float #xFC00))
 (defconstant short-float-positive-infinity (%integer-as-short-float #x7C00))
 (defconstant short-float-nan (%integer-as-short-float #x7E00)
@@ -171,9 +171,9 @@
 (defun two-arg-lcm (a b)
   (check-type a integer)
   (check-type b integer)
-  (cond ((zerop a) b)
-        ((zerop b) a)
-        (t (/ (abs (* a b)) (gcd a b)))))
+  (if (or (zerop a) (zerop b))
+      0
+      (/ (abs (* a b)) (gcd a b))))
 
 (define-compiler-macro lcm (&rest integers)
   (cond ((null integers) '1)
@@ -377,7 +377,7 @@
               (return-from parse-integer
                 (values (if (eql offset start)
                             nil
-                            n)
+                            (if negativep (- n) n))
                         offset))
               (error 'simple-parse-error
                      :format-control "Not a parseable integer ~S."

@@ -13,7 +13,7 @@
   (check-type realpart real)
   (check-type imagpart (or real null))
   (unless imagpart
-    (setf imagpart (coerce 0 (type-of realpart))))
+    (setf imagpart (if (floatp realpart) (float 0 realpart) 0)))
   (cond ((or (typep realpart 'double-float)
              (typep imagpart 'double-float))
          (let ((result (mezzano.runtime::%allocate-object int::+object-tag-complex-double-float+ 0 2 nil)))
