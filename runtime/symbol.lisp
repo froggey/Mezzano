@@ -132,18 +132,23 @@
 (defun sys.int::symbol-global-value (symbol)
   (symbol-value-cell-value (symbol-global-value-cell symbol)))
 
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun expand-checked-symbol-value (value symbol)
+    (let ((type (symbol-type symbol)))
+      (if (eql type 't)
+          value
+          ;; Open-code proclaimed types so early boot does not call the paged
+          ;; TYPEP before the pager is available.
+          (let ((value-sym (gensym "VALUE")))
+            `(let ((,value-sym ,value))
+               (assert (typep ,value-sym ',type))
+               ,value-sym))))))
+
 (define-compiler-macro (setf sys.int::symbol-global-value) (&whole whole value symbol)
   (cond ((and (typep symbol '(cons (eql quote) (cons symbol null)))
-              (not (symbol-constant-p (second symbol)))
-              (eql (symbol-type (second symbol)) 't))
-         `(setf (symbol-value-cell-value (symbol-global-value-cell ',(second symbol))) ,value))
-        ((and (typep symbol '(cons (eql quote) (cons symbol null)))
               (not (symbol-constant-p (second symbol))))
-         ;; Open-code proclaimed types so early boot does not call the paged
-         ;; TYPEP before the pager is available.
-         `(progn
-            (assert (typep ,value ',(symbol-type (second symbol))))
-            (setf (symbol-value-cell-value (symbol-global-value-cell ,symbol)) ,value)))
+         `(setf (symbol-value-cell-value (symbol-global-value-cell ,symbol))
+                ,(expand-checked-symbol-value value (second symbol))))
         (t
          whole)))
 
@@ -158,14 +163,9 @@
 
 (define-compiler-macro (setf sys.int::%atomic-symbol-global-value) (&whole whole value symbol order)
   (cond ((and (typep symbol '(cons (eql quote) (cons symbol null)))
-              (not (symbol-constant-p (second symbol)))
-              (eql (symbol-type (second symbol)) 't))
-         `(setf (%atomic-symbol-value-cell-value (symbol-global-value-cell ,symbol) ,order) ,value))
-        ((and (typep symbol '(cons (eql quote) (cons symbol null)))
               (not (symbol-constant-p (second symbol))))
-         `(progn
-            (assert (typep ,value ',(symbol-type (second symbol))))
-            (setf (%atomic-symbol-value-cell-value (symbol-global-value-cell ,symbol) ,order) ,value)))
+         `(setf (%atomic-symbol-value-cell-value (symbol-global-value-cell ,symbol) ,order)
+                ,(expand-checked-symbol-value value (second symbol))))
         (t
          whole)))
 
@@ -177,16 +177,9 @@
 
 (define-compiler-macro (sys.int::cas sys.int::symbol-global-value) (&whole whole old new so fo symbol)
   (cond ((and (typep symbol '(cons (eql quote) (cons symbol null)))
-              (not (symbol-constant-p (second symbol)))
-              (eql (symbol-type (second symbol)) 't))
-         `(sys.int::cas (symbol-value-cell-value (symbol-global-value-cell ',(second symbol)))
-                        ,old ,new ,so ,fo))
-        ((and (typep symbol '(cons (eql quote) (cons symbol null)))
               (not (symbol-constant-p (second symbol))))
-         `(progn
-            (assert (typep ,new ',(symbol-type (second symbol))))
-            (sys.int::cas (symbol-value-cell-value (symbol-global-value-cell ',(second symbol)))
-                          ,old ,new ,so ,fo)))
+         `(sys.int::cas (symbol-value-cell-value (symbol-global-value-cell ,symbol))
+                        ,old ,(expand-checked-symbol-value new (second symbol)) ,so ,fo))
         (t
          whole)))
 
