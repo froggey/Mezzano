@@ -588,6 +588,11 @@ the old or new values are expected to be unbound.")
     ((mezzano.internals.numbers.logical::small-byte-p x)
      (find-class-cached 'byte))
     ((sys.int::instance-header-p x) (find-class-cached 'sys.int::instance-header))
+    ;; A dynamic-extent root is a legitimate machine value (see the
+    ;; %TYPE-OF logic in system/type.lisp), so it must have a class rather
+    ;; than falling into the error below and taking the printer down with it.
+    ((sys.int::%value-has-tag-p x sys.int::+tag-dx-root-object+)
+     (find-class-cached 't))
     (t
      (error "Internal error, no class for value ~S" x))))
 
