@@ -868,8 +868,7 @@ This is a one-shot timer and must be reset after firing."
   (declare (ignore interrupt-frame info))
   (panic "Got LAPIC error interrupt"))
 
-(defun lapic-timer-calibrate-pit ()
-  "Measure LAPIC ticks over one PIT interval, excluding the initial boundary wait."
+(defun lapic-timer-calibrate-1 ()
   (let ((start-time (wait-for-next-pit-tick (get-internal-run-time))))
     (setf (lapic-reg +lapic-reg-timer-initial-count+) #xFFFFFFFF)
     (let* ((end-time (wait-for-next-pit-tick start-time))
@@ -886,9 +885,8 @@ This is a one-shot timer and must be reset after firing."
 ;; TODO: Be more clever when picking the divisor.
 ;; Should dynamically adjust so a goldilocks calibration value is returned.
 (defun lapic-timer-calibrate ()
-  "Use the PIT directly; the calibrated TSC has the same underlying reference."
   (setf *lapic-timer-calibration*
-        (truncate (calibrate-smoothed #'lapic-timer-calibrate-pit))))
+        (truncate (calibrate-smoothed #'lapic-timer-calibrate-1))))
 
 ;; These two functions are interrupt-safe, they must not use
 ;; floats, bignums or ratios when converting.
