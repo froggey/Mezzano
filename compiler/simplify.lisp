@@ -1427,7 +1427,7 @@ First return value is a list of elements, second is the final dotted component (
                            obj
                            ',(struct-slot-accessor-index slot-def)
                            value
-                           order))
+                           ,order))
                   form))
             (t
              (ast `(let ((obj ,object)
