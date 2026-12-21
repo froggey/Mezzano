@@ -224,6 +224,18 @@ does not visit unreachable blocks."
       (check-cfg backend-function)
       total)))
 
+(defun simplify-cfg-post-ra (backend-function)
+  (remove-unreachable-basic-blocks backend-function)
+  (let ((total 0))
+    (loop
+       (let ((n (simplify-cfg-1 backend-function)))
+         (when (zerop n)
+           (return))
+         (remove-unreachable-basic-blocks backend-function)
+         (incf total n)))
+    (check-cfg backend-function)
+    total))
+
 (defun check-cfg (backend-function)
   "Check the validity of the CFG.
 All basic blocks must start with a label (except the first, which must start with
