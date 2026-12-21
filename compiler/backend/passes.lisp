@@ -396,7 +396,8 @@ Must be performed after SSA conversion."
 (defmethod dominance-aware-type-flow-update (function (instruction branch-instruction) info)
   (loop with value = (branch-value instruction)
         for (known-value data) in info
-        when (eql value known-value)
+        when (and (eql value known-value)
+                  (member data '(:truthy :falsey)))
           do (incf *branch-instruction-converted*)
              (cond ((eql data :truthy)
                     ;; Branch is true. Change to a jump to the true branch.
@@ -405,7 +406,7 @@ Must be performed after SSA conversion."
                                   :values '()
                                   :target (branch-true-target instruction))
                     (return))
-                   ((eql data :false)
+                   ((eql data :falsey)
                     ;; Branch is false. Change to a jump to the false branch.
                     (change-class instruction
                                   'jump-instruction
@@ -526,7 +527,7 @@ Must be performed after SSA conversion."
                                (and (typep other-predicate 'value-has-tag-p-instruction)
                                     (not (eql (value-has-tag-p-tag other-predicate) sys.int::+tag-immediate+)))
                                (and (typep other-predicate 'value-has-immediate-tag-p-instruction)
-                                    (not (eql (value-has-tag-immediate-p-tag other-predicate) tag)))))
+                                    (not (eql (value-has-immediate-tag-p-tag other-predicate) tag)))))
                       (and (eql data :known-false-predicate)
                            (typep other-predicate 'value-has-tag-p-instruction)
                            (eql (value-has-tag-p-tag other-predicate) sys.int::+tag-immediate+))))
