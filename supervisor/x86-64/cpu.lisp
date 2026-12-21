@@ -1056,8 +1056,8 @@ This is a one-shot timer and must be reset after firing."
                        :ist +ist-disabled+)))))
 
 (defun register-secondary-cpu (apic-id)
-  (when (and (not *lapic-x2apic-mode*) (> apic-id #xff))
-    (panic "xAPIC cannot target secondary CPU with APIC ID " apic-id))
+  (when (>= apic-id (if *lapic-x2apic-mode* #xFFFFFFFF #xFF))
+    (panic "Secondary CPU with unsupported APIC ID " apic-id))
   (let* ((idle-thread (make-ephemeral-thread #'idle-thread :runnable :name "AP Idle Thread" :priority :idle))
          (wired-stack (%allocate-stack (* 128 1024) t))
          (exception-stack (%allocate-stack (* 128 1024) t))
