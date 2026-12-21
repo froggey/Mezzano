@@ -380,9 +380,21 @@
              (:area :wired))
   address)
 
+(defconstant +acpi-madt-type-processor-lapic+           0)
+(defconstant +acpi-madt-type-ioapic+                    1)
+(defconstant +acpi-madt-type-interrupt-source-override+ 2)
+(defconstant +acpi-madt-type-nmi-source+                3)
+(defconstant +acpi-madt-type-lapic-nmi+                 4)
+(defconstant +acpi-madt-type-lapic-address-override+    5)
+
 (defun madt-entry-minimum-length (type)
   (case type
-    (0 8) (1 12) (2 10) (3 8) (4 6) (5 12)))
+    (#.+acpi-madt-type-processor-lapic+           8)
+    (#.+acpi-madt-type-ioapic+                    12)
+    (#.+acpi-madt-type-interrupt-source-override+ 10)
+    (#.+acpi-madt-type-nmi-source+                8)
+    (#.+acpi-madt-type-lapic-nmi+                 6)
+    (#.+acpi-madt-type-lapic-address-override+    12)))
 
 (defun read-acpi-madt-table (address)
   (let ((table (make-acpi-madt-table :address address))
@@ -418,44 +430,40 @@
       (loop
          (when (>= offset total-length)
            (return))
-         (let ((type (physical-memref-unsigned-byte-8 (+ address offset)))
-               (len (physical-memref-unsigned-byte-8 (+ address offset 1))))
-           (case type
-             (0 ;; Processor local APIC.
-              (setf (svref (acpi-madt-table-controllers table) current)
+         (let* ((type (physical-memref-unsigned-byte-8 (+ address offset)))
+                (len (physical-memref-unsigned-byte-8 (+ address offset 1)))
+                (entry
+                 (case type
+                   (#.+acpi-madt-type-processor-lapic+
                     (make-acpi-madt-processor-lapic
                      :acpi-processor-id (physical-memref-unsigned-byte-8 (+ address offset 2))
                      :apic-id (physical-memref-unsigned-byte-8 (+ address offset 3))
-                     :flags (physical-memref-unsigned-byte-32 (+ address offset 4)))))
-             (1 ;; I/O APIC.
-              (setf (svref (acpi-madt-table-controllers table) current)
+                     :flags (physical-memref-unsigned-byte-32 (+ address offset 4))))
+                   (#.+acpi-madt-type-ioapic+
                     (make-acpi-madt-ioapic
                      :id (physical-memref-unsigned-byte-8 (+ address offset 2))
                      :address (physical-memref-unsigned-byte-32 (+ address offset 4))
-                     :global-system-interrupt-base (physical-memref-unsigned-byte-32 (+ address offset 8)))))
-             (2 ;; Interrupt source override.
-              (setf (svref (acpi-madt-table-controllers table) current)
+                     :global-system-interrupt-base (physical-memref-unsigned-byte-32 (+ address offset 8))))
+                   (#.+acpi-madt-type-interrupt-source-override+
                     (make-acpi-madt-interrupt-source-override
                      :bus (physical-memref-unsigned-byte-8 (+ address offset 2))
                      :source (physical-memref-unsigned-byte-8 (+ address offset 3))
                      :global-system-interrupt (physical-memref-unsigned-byte-32 (+ address offset 4))
-                     :flags (physical-memref-unsigned-byte-16 (+ address offset 8)))))
-             (3 ;; Non-maskable interrupt source.
-              (setf (svref (acpi-madt-table-controllers table) current)
+                     :flags (physical-memref-unsigned-byte-16 (+ address offset 8))))
+                   (#.+acpi-madt-type-nmi-source+
                     (make-acpi-madt-nmi-source
                      :flags (physical-memref-unsigned-byte-16 (+ address offset 2))
-                     :global-system-interrupt (physical-memref-unsigned-byte-32 (+ address offset 4)))))
-             (4 ;; Local APIC NMI.
-              (setf (svref (acpi-madt-table-controllers table) current)
+                     :global-system-interrupt (physical-memref-unsigned-byte-32 (+ address offset 4))))
+                   (#.+acpi-madt-type-lapic-nmi+
                     (make-acpi-madt-lapic-nmi
                      :acpi-processor-id (physical-memref-unsigned-byte-8 (+ address offset 2))
                      :flags (physical-memref-unsigned-byte-16 (+ address offset 3))
-                     :lapic-lintn (physical-memref-unsigned-byte-8 (+ address offset 5)))))
-             (5 ;; Local APIC address override.
-              (setf (svref (acpi-madt-table-controllers table) current)
+                     :lapic-lintn (physical-memref-unsigned-byte-8 (+ address offset 5))))
+                   (#.+acpi-madt-type-lapic-address-override+
                     (make-acpi-madt-lapic-address-override
-                     :address (physical-memref-unsigned-byte-64 (+ address offset 4))))))
-           (when (madt-entry-minimum-length type)
+                     :address (physical-memref-unsigned-byte-64 (+ address offset 4)))))))
+           (when entry
+             (setf (svref (acpi-madt-table-controllers table) current) entry)
              (incf current))
            (incf offset len))))
     table))
