@@ -342,12 +342,12 @@
                       (hash-table-rehash-threshold hash-table)))
               ;; There must always be at least one unbound slot in the hash table.
               (,hash-table-rehash hash-table t)
-              ;; Since we haven't inserted yet, rehash would have lost the invariantness of
-              ;; the key we're inserting. Do it again to make sure.
-              (hash-table-update-gc-invariant hash-table key)
               (multiple-value-bind (slot free-slot)
                   (,find-hash-table-slot key hash-table)
                 (declare (ignore slot))
+                ;; Since we haven't inserted yet, rehash would have lost the invariantness of
+                ;; the key we're inserting. Do it again to make sure.
+                (hash-table-update-gc-invariant hash-table key)
                 (when (and (eq ,(if weakp
                                     `(weak-hash-table-entry-at hash-table free-slot)
                                     `(hash-table-key-at hash-table free-slot))
@@ -408,12 +408,12 @@
                 (return-from ,cashash default))
               ;; There must always be at least one unbound slot in the hash table.
               (,hash-table-rehash hash-table t)
-              ;; Since we haven't inserted yet, rehash would have lost the invariantness of
-              ;; the key we're inserting. Do it again to make sure.
-              (hash-table-update-gc-invariant hash-table key)
               (multiple-value-bind (slot free-slot)
                   (,find-hash-table-slot key hash-table)
                 (declare (ignore slot))
+                ;; Since we haven't inserted yet, rehash would have lost the invariantness of
+                ;; the key we're inserting. Do it again to make sure.
+                (hash-table-update-gc-invariant hash-table key)
                 (when (and (eq (,(if weakp
                                      `weak-hash-table-entry-at
                                      `hash-table-key-at)
