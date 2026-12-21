@@ -355,64 +355,6 @@
                           :source :r8))
           (ir:remove-instruction backend-function inst))))))
 
-(defun lower-simd-literal-loads (backend-function)
-  (multiple-value-bind (uses defs)
-      (ir::build-use/def-maps backend-function)
-    (declare (ignore uses))
-    (do* ((inst (ir:first-instruction backend-function) next-inst)
-          (next-inst (ir:next-instruction backend-function inst) (if inst (ir:next-instruction backend-function inst))))
-         ((null inst))
-      ;; Transform unboxing of constant vectors into literal loads.
-      ;; Saves one memory load & reduces the number of loose SIMD vectors.
-      (when (and (typep inst 'unbox-sse-vector-instruction)
-                 (typep (first (gethash (ir:unbox-source inst) defs))
-                        'ir:constant-instruction)
-                 (typep (ir:constant-value
-                         (first (gethash (ir:unbox-source inst) defs)))
-                        'simd:sse-vector))
-        (let ((value (simd:sse-vector-value
-                      (ir:constant-value
-                       (first (gethash (ir:unbox-source inst) defs)))))
-              (dest (ir:unbox-destination inst)))
-          (ir:insert-before
-           backend-function inst
-           (if (zerop value)
-               (make-instance 'x86-instruction
-                              :opcode 'lap:pxor
-                              :operands (list dest dest)
-                              :inputs (list)
-                              :outputs (list dest))
-               (make-instance 'x86-instruction
-                              :opcode 'lap:movdqa
-                              :operands (list dest `(:literal/128 ,value))
-                              :inputs (list)
-                              :outputs (list dest))))
-          (ir:remove-instruction backend-function inst)))
-      (when (and (typep inst 'unbox-mmx-vector-instruction)
-                 (typep (first (gethash (ir:unbox-source inst) defs))
-                        'ir:constant-instruction)
-                 (typep (ir:constant-value
-                         (first (gethash (ir:unbox-source inst) defs)))
-                        'simd:mmx-vector))
-        (let ((value (simd:mmx-vector-value
-                      (ir:constant-value
-                       (first (gethash (ir:unbox-source inst) defs)))))
-              (dest (ir:unbox-destination inst)))
-          (ir:insert-before
-           backend-function inst
-           (if (zerop value)
-               (make-instance 'x86-instruction
-                              :opcode 'lap:pxor
-                              :operands (list dest dest)
-                              :inputs (list)
-                              :outputs (list dest))
-               (make-instance 'x86-instruction
-                              :opcode 'lap:movq
-                              :operands (list dest `(:literal ,value))
-                              :inputs (list)
-                              :outputs (list dest))))
-          (ir:remove-instruction backend-function inst))))))
-
 (defun lower-fake-three-operand-instructions (backend-function)
   "Lower x86-fake-three-operand-instructions to a move & x86-instruction.
 The resulting code is not in SSA form so this pass must be late in the compiler."
@@ -457,10 +399,100 @@ The resulting code is not in SSA form so this pass must be late in the compiler.
                         :clobbers '()
                         :early-clobber nil))))))
 
+(defun lower-constant-unboxes (backend-function)
+  "Fold unboxing of single-definition constants into direct constant loads."
+  (multiple-value-bind (uses defs)
+      (ir::build-use/def-maps backend-function)
+    (flet ((single-constant-def (vreg)
+             ;; Runs post-SSA, so only fold when every step has a unique definition.
+             (loop for seen = nil then (cons inst seen)
+                   for d = (gethash vreg defs)
+                   for inst = (and d (endp (rest d)) (first d))
+                   do (cond ((typep inst 'ir:constant-instruction)
+                             (return inst))
+                            ((and (typep inst 'ir:move-instruction)
+                                  (typep (ir:move-source inst) 'ir:virtual-register)
+                                  (not (member inst seen)))
+                             (setf vreg (ir:move-source inst)))
+                            (t
+                             (return nil)))))
+           (load-int (dest val)
+             (let ((u64 (ldb (byte 64 0) val)))
+               (multiple-value-bind (opcode operands)
+                   (cond ((zerop u64)
+                          (values 'lap:xor32 (list `(:gp-32 ,dest) `(:gp-32 ,dest))))
+                         ((typep u64 '(unsigned-byte 32))
+                          (values 'lap:mov32 (list `(:gp-32 ,dest) u64)))
+                         (t
+                          (values 'lap:mov64 (list dest u64))))
+                 (make-instance 'x86-instruction
+                                :opcode opcode
+                                :operands operands
+                                :inputs '()
+                                :outputs (list dest)))))
+           (load-vector (dest load-op literal-tag bits)
+             (make-instance 'x86-instruction
+                            :opcode (if (zerop bits) 'lap:pxor load-op)
+                            :operands (if (zerop bits)
+                                          (list dest dest)
+                                          (list dest (list literal-tag bits)))
+                            :inputs '()
+                            :outputs (list dest))))
+      (do* ((inst (ir:first-instruction backend-function) next-inst)
+            (next-inst (ir:next-instruction backend-function inst)
+                       (when inst (ir:next-instruction backend-function inst))))
+           ((null inst))
+        (when (typep inst 'ir:unbox-instruction)
+          (let ((dest (ir:unbox-destination inst)))
+            (cond ((endp (gethash dest uses))
+                   ;; Dead post-debug unbox: remove instead of turning into a non-pure x86-instruction.
+                   (ir:remove-instruction backend-function inst))
+                  ((typep dest 'ir:virtual-register)
+                   (let* ((def (single-constant-def (ir:unbox-source inst)))
+                          (val (and def (ir:constant-value def)))
+                          (kind (ir:virtual-register-kind dest))
+                          (replacement
+                           (when def
+                             (typecase inst
+                               (ir:unbox-fixnum-instruction
+                                (when (and (eql kind :integer) (typep val '(signed-byte 63)))
+                                  (load-int dest val)))
+                               (ir:unbox-unsigned-byte-64-instruction
+                                (when (and (eql kind :integer) (typep val '(unsigned-byte 64)))
+                                  (load-int dest val)))
+                               (ir:unbox-signed-byte-64-instruction
+                                (when (and (eql kind :integer) (typep val '(signed-byte 64)))
+                                  (load-int dest val)))
+                               (ir:unbox-double-float-instruction
+                                (when (typep val 'double-float)
+                                  (let ((bits (sys.int::%double-float-as-integer val)))
+                                    (case kind
+                                      (:integer (load-int dest bits))
+                                      (:double-float (load-vector dest 'lap:movq :literal bits))))))
+                               (ir:unbox-single-float-instruction
+                                (when (typep val 'single-float)
+                                  (let ((bits (sys.int::%single-float-as-integer val)))
+                                    (case kind
+                                      (:integer (load-int dest bits))
+                                      (:single-float (load-vector dest 'lap:movd :literal bits))))))
+                               (unbox-mmx-vector-instruction
+                                (when (typep val 'simd:mmx-vector)
+                                  (let ((bits (simd:mmx-vector-value val)))
+                                    (case kind
+                                      (:integer (load-int dest bits))
+                                      (:mmx (load-vector dest 'lap:movq :literal bits))))))
+                               (unbox-sse-vector-instruction
+                                (when (and (eql kind :sse) (typep val 'simd:sse-vector))
+                                  (load-vector dest 'lap:movdqa :literal/128
+                                               (simd:sse-vector-value val))))))))
+                     (when replacement
+                       (ir:insert-before backend-function inst replacement)
+                       (ir:remove-instruction backend-function inst)))))))))))
+
 (defmethod ir:perform-target-lowering (backend-function (target c:x86-64-target))
-  (lower-builtins backend-function)
-  (lower-simd-literal-loads backend-function))
+  (lower-builtins backend-function))
 
 (defmethod ir:perform-target-lowering-post-ssa (backend-function (target c:x86-64-target))
+  (lower-constant-unboxes backend-function)
   (lower-complicated-box-instructions backend-function)
   (lower-fake-three-operand-instructions backend-function))
