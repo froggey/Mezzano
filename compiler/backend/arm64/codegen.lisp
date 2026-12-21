@@ -814,7 +814,9 @@
       (emit `(lap:add :x9 :xzr :x5 :lsl ,(1- (integer-length (/ 8 (ash 1 sys.int::+n-fixnum-bits+)))))
             `(lap:subs :x9 :x9 (* 5 8))
             `(lap:b.le ,loop-exit)
-            `(lap:and :x10 :x9 ,(lognot 15))
+            ;; Round up to nearest 16 bytes
+            `(lap:add :x10 :x9 15)
+            `(lap:and :x10 :x10 ,(lognot 15))
             `(lap:sub :sp :sp :x10)
             ;; Clear stack slots.
             `(lap:add :x10 :sp :x9)
@@ -861,7 +863,9 @@
       (emit `(lap:add :x9 :xzr :x5 :lsl ,(1- (integer-length (/ 8 (ash 1 sys.int::+n-fixnum-bits+)))))
             `(lap:subs :x9 :x9 (* 5 8))
             `(lap:b.le ,loop-exit)
-            `(lap:and :x10 :x9 ,(lognot 15))
+            ;; Round up to nearest 16 bytes
+            `(lap:add :x10 :x9 15)
+            `(lap:and :x10 :x10 ,(lognot 15))
             `(lap:sub :sp :sp :x10)
             ;; Clear stack slots.
             `(lap:add :x10 :sp :x9)
