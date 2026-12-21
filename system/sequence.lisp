@@ -283,18 +283,18 @@
         (error "Invalid bounding index designators ~S and ~S for ~S." start end sequence))
       (etypecase sequence
         (list
-         (let ((middle (subseq sequence start end))
-               (kept nil))
-           (do ((rest middle (cdr rest)))
-               ((null rest))
-             (let* ((item (car rest))
-                    (item-key (funcall key item)))
-               (unless (loop for other in (if from-end kept (cdr rest))
-                             thereis (funcall test item-key (funcall key other)))
-                 (push item kept))))
-           (nconc (subseq sequence 0 start)
-                  (nreverse kept)
-                  (subseq sequence end))))
+         ;; Compare against the original range, including discarded items.
+         (loop with first = (nthcdr start sequence)
+               for tail on sequence
+               for i from 0
+               for item = (car tail)
+               unless (and (<= start i)
+                           (< i end)
+                           (loop with item-key = (funcall key item)
+                                 for other in (if from-end first (cdr tail))
+                                 repeat (if from-end (- i start) (- end i 1))
+                                   thereis (funcall test item-key (funcall key other))))
+                 collect item))
         (vector
          (let ((result (make-array len :element-type (array-element-type sequence) :fill-pointer 0)))
            (dotimes (i start)
@@ -303,8 +303,8 @@
                (loop for i from start below end
                      for item = (aref sequence i)
                      for item-key = (funcall key item)
-                     unless (loop for j from start below (length result)
-                                  thereis (funcall test item-key (funcall key (aref result j))))
+                     unless (loop for j from start below i
+                                  thereis (funcall test item-key (funcall key (aref sequence j))))
                        do (vector-push item result))
                (loop for i from start below end
                      for item = (aref sequence i)
