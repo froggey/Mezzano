@@ -931,24 +931,19 @@
             (rewrite-ordinary-instruction allocator backend-function inst instruction-index spilled-input-vregs spilled-output-vregs))))))
 
 (defun rebuild-debug-map (allocator)
-  (let ((result (make-hash-table))
+  (let ((result (make-hash-table :test 'eq))
         (original-debug-map (allocator-debug-variable-value-map allocator)))
     ;; Walk ranges & known instructions to produce a partial debug map.
     ;; Only valid for instructions originally in the function.
     (loop
        with starts = (allocator-range-starts allocator)
-       with active-ranges = '()
-       with active-vreg-to-range-table = (make-hash-table)
+       with active-vreg-to-range-table = (make-hash-table :test 'eq)
        with range-allocations = (allocator-range-allocations allocator)
        for index from 0
        for inst in (allocator-instruction-ordering allocator)
        do
-         (setf active-ranges (remove-if (lambda (range)
-                                          (< (live-range-end range) index))
-                                        active-ranges))
          (dolist (new-range (gethash index starts))
-           (setf (gethash (live-range-vreg new-range) active-vreg-to-range-table) new-range)
-           (push new-range active-ranges))
+           (setf (gethash (live-range-vreg new-range) active-vreg-to-range-table) new-range))
          (loop
             for (variable vreg repr) in (gethash inst original-debug-map)
             for range = (gethash vreg active-vreg-to-range-table)
