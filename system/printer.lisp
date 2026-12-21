@@ -326,7 +326,7 @@
            (t (write-string object stream))))
     (character
      (write-character object stream))
-    ((and function (not mezzano.delimited-continuations:delimited-continuation))
+    (function
      (cond ((and (not *print-safe*)
                  (typep object 'mezzano.clos:funcallable-standard-object))
             (print-object object stream))

@@ -1143,8 +1143,6 @@
             'freelist-entry)
            (#.+object-tag-weak-pointer+
             'weak-pointer)
-           (#.+object-tag-delimited-continuation+
-            'mezzano.delimited-continuations:delimited-continuation)
            (#.+object-tag-function+
             'compiled-function)
            (#.+object-tag-closure+ 'closure)

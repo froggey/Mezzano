@@ -23,14 +23,7 @@
        (simple-vector
         (sys.int::%%disestablish-block-or-tagbody))
        (function
-        (sys.int::%%disestablish-unwind-protect))
-       (mezzano.delimited-continuations:prompt-tag
-        ;; Delimited continuation marker.
-        ;; Restore thread's stack object.
-        (setf (mezzano.supervisor::thread-stack (mezzano.supervisor::current-thread))
-              (sys.int::%object-ref-t (sys.int::%%special-stack-pointer) 3))
-        (setf (sys.int::%%special-stack-pointer)
-              (svref (sys.int::%%special-stack-pointer) 0))))))
+        (sys.int::%%disestablish-unwind-protect)))))
 
 (defmacro do-variable-bindings ((value symbol &optional result) &body body)
   (let ((ssp (gensym "SSP"))

@@ -99,21 +99,10 @@
     nil))
 
 (defun %handler-bind (bindings thunk)
-  (if *active-handlers*
-      ;; There is a barrier here as this would capture the entire stack of handlers
-      ;; not just the ones inside the continuation.
-      ;; This should switch to a mechanism similar to %CATCH, but that is more
-      ;; difficult to handle because of the visibility requirements when calling
-      ;; handlers.
-      (mezzano.delimited-continuations:with-continuation-barrier ('handler-bind)
-        (let* ((new-binding (cons bindings *active-handlers*))
-               (*active-handlers* new-binding))
-          (declare (dynamic-extent new-binding))
-          (funcall thunk)))
-      (let* ((new-binding (cons bindings *active-handlers*))
-             (*active-handlers* new-binding))
-        (declare (dynamic-extent new-binding))
-        (funcall thunk))))
+  (let* ((new-binding (cons bindings *active-handlers*))
+         (*active-handlers* new-binding))
+    (declare (dynamic-extent new-binding))
+    (funcall thunk)))
 
 ;; This is less complicated than it looks. All it's doing is assembling a list
 ;; of type/handler pairs to pass off to %HANDLER-BIND. Each one needs to be

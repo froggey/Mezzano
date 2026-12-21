@@ -136,14 +136,14 @@
 (defconstant +object-tag-cons+                    #b111000)
 (defconstant +object-tag-freelist-entry+          #b111001)
 (defconstant +object-tag-weak-pointer+            #b111010)
+;;#b111011
 ;; Function objects.
-(defconstant +object-tag-delimited-continuation+  #b111011)
 (defconstant +object-tag-function+                #b111100)
 ;; Low two bits must match high two bits of +tag-instance-header+.
 ;; Must be one bit different from +object-tag-instance+.
 (defconstant +object-tag-funcallable-instance+    #b111101)
 (defconstant +object-tag-closure+                 #b111110)
-(defconstant +first-function-object-tag+ +object-tag-delimited-continuation+)
+(defconstant +first-function-object-tag+ +object-tag-function+)
 (defconstant +last-function-object-tag+ +object-tag-closure+)
 ;;#b111111
 
@@ -190,12 +190,6 @@
 ;; Layout is important. Update (setf funcallable-std-instance-function) if
 ;; it changes.
 (defconstant +funcallable-instance-function+ 1)
-
-;;; Delimited continuations.
-(defconstant +delimited-continuation-stack+ 1)
-(defconstant +delimited-continuation-stack-pointer+ 2)
-(defconstant +delimited-continuation-state+ 3)
-(defconstant +delimited-continuation-prompt+ 4)
 
 ;;; Layout of function-references.
 (defconstant +fref-undefined-entry-point+ 0)

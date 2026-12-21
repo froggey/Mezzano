@@ -183,12 +183,6 @@
             (mezzano.supervisor::arm64-cpu-cpu-id object)
             (mezzano.supervisor::arm64-cpu-state object))))
 
-(defmethod print-object ((object mezzano.delimited-continuations:delimited-continuation) stream)
-  (print-unreadable-object (object stream :type t :identity t)
-    (if (mezzano.delimited-continuations:resumable-p object)
-        (format stream "resumable")
-        (format stream "consumed"))))
-
 (defmethod print-object ((object bit-vector) stream)
   (if *print-array*
       (write-bit-vector object stream)

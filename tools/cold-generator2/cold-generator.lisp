@@ -129,8 +129,6 @@
     "system/parse.lisp"
     "system/load.lisp"
     "system/time.lisp"
-    "system/delimited-continuations.lisp"
-    ("system/delimited-continuations-x86-64.lisp" :x86-64)
     "system/clos/boot.lisp"
 ))
 

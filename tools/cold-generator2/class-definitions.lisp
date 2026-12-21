@@ -155,7 +155,6 @@
 (defclass function (t) () (:metaclass built-in-class))
 (defclass compiled-function (function) () (:metaclass built-in-class))
 (defclass sys.int::closure (compiled-function) () (:metaclass built-in-class))
-(defclass mezzano.delimited-continuations:delimited-continuation (function) () (:metaclass built-in-class))
 (defclass symbol (t) () (:metaclass built-in-class))
 (defclass character (t) () (:metaclass built-in-class))
 (defclass sys.int::function-reference (t) () (:metaclass built-in-class))

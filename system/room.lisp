@@ -62,7 +62,7 @@
     cons                       ; #b111000
     freelist-entry             ; #b111001
     weak-pointer               ; #b111010
-    mezzano.delimited-continuations:delimited-continuation ; #b111011
+    invalid-111011             ; #b111011
     function                   ; #b111100
     funcallable-instance       ; #b111101
     closure                    ; #b111110

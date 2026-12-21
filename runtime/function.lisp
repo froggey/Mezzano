@@ -260,9 +260,7 @@ Arguments to FUNCTION:
      (multiple-value-bind (lambda closurep name)
          (funcallable-instance-lambda-expression function)
        (declare (ignore lambda closurep))
-       name))
-    (#.+object-tag-delimited-continuation+
-     nil)))
+       name))))
 
 (defun function-lambda-expression (function)
   (check-type function function)
@@ -272,9 +270,7 @@ Arguments to FUNCTION:
     (#.+object-tag-closure+
      (values nil t (function-name function)))
     (#.+object-tag-funcallable-instance+
-     (funcallable-instance-lambda-expression function))
-    (#.+object-tag-delimited-continuation+
-     (values nil nil nil))))
+     (funcallable-instance-lambda-expression function))))
 
 (defun function-debug-info (function)
   (check-type function function)
@@ -286,9 +282,7 @@ Arguments to FUNCTION:
      ;; Closure. Return the debug-info of the closed-over function.
      (function-debug-info (%closure-function function)))
     (#.+object-tag-funcallable-instance+
-     (funcallable-instance-debug-info function))
-    (#.+object-tag-delimited-continuation+
-     nil)))
+     (funcallable-instance-debug-info function))))
 
 (defun funcallable-instance-function (funcallable-instance)
   (%type-check funcallable-instance +object-tag-funcallable-instance+ 'funcallable-instance)
@@ -307,9 +301,7 @@ Arguments to FUNCTION:
         #.+object-tag-closure+)
        t)
       (#.+object-tag-funcallable-instance+
-       (funcallable-instance-compiled-function-p object))
-      (#.+object-tag-delimited-continuation+
-       nil))))
+       (funcallable-instance-compiled-function-p object)))))
 
 ;;; Not sure about the DEFTYPEs for COMPILED-FUNCTION and CLOSURE.
 ;;; They need to be subtypes of FUNCTION.

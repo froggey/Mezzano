@@ -1090,23 +1090,7 @@ This is required to make the GC interrupt safe."
       #.+object-tag-simd-pack+))
     (#.+object-tag-weak-pointer+
      (scan-weak-pointer object cycle-kind))
-    (#.+object-tag-delimited-continuation+
-     (scan-delimited-continuation object cycle-kind))
     (t (scan-error object))))
-
-(defun scan-delimited-continuation (object cycle-kind)
-  (gc-log "Scan delimited continuation " object)
-  (let ((entry-point (%object-ref-signed-byte-64 object +function-entry-point+)))
-    (when (not (zerop entry-point))
-      (scavenge-object (return-address-to-function entry-point) cycle-kind)))
-  (scavengef (%object-ref-t object +delimited-continuation-stack+) cycle-kind)
-  (scavengef (%object-ref-t object +delimited-continuation-state+) cycle-kind)
-  (let ((stack-pointer (%object-ref-signed-byte-64 object +delimited-continuation-stack-pointer+)))
-    (when (not (zerop stack-pointer))
-      ;; Scan the stack. God willing.
-      (let ((frame-pointer (memref-unsigned-byte-64 stack-pointer 2))
-            (return-address (memref-unsigned-byte-64 stack-pointer 3)))
-        (scavenge-stack stack-pointer frame-pointer return-address cycle-kind)))))
 
 (defun scan-weak-pointer (object cycle-kind)
   (ecase cycle-kind
@@ -1364,8 +1348,6 @@ a pointer to the new object. Leaves a forwarding pointer in place."
            #.+object-tag-array+)
           (+ 4 length))
          (#.+object-tag-weak-pointer+
-          6)
-         (#.+object-tag-delimited-continuation+
           6)
          (t
           (object-size-error object)))))
@@ -1770,9 +1752,6 @@ Additionally update the card table offset fields and clear the mark bits."
       #.+object-tag-sse-vector+
       #.+object-tag-simd-pack+))
     (#.+object-tag-weak-pointer+
-     ;; not implemented
-     nil)
-    (#.+object-tag-delimited-continuation+
      ;; not implemented
      nil)
     (t (scan-error object))))

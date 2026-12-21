@@ -84,13 +84,7 @@
   (multiple-value-bind (lambda-expression closure-p name)
       (function-lambda-expression object)
     (declare (ignore lambda-expression))
-    (format stream "~S is a ~A" object
-            (cond (closure-p "closure")
-                  ((mezzano.delimited-continuations:delimited-continuation-p object)
-                   (if (mezzano.delimited-continuations:resumable-p object)
-                       "resumable delimited continuation"
-                       "consumed delimited continuation"))
-                  (t "function")))
+    (format stream "~S is a ~A" object (if closure-p "closure" "function"))
     (when name
       (format stream " named ~S" name))
     (format stream "~%")))

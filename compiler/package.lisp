@@ -1033,31 +1033,6 @@
    #:s32 #:s32.4
    #:s64 #:s64.2))
 
-(defpackage :mezzano.delimited-continuations
-  (:use :cl)
-  (:local-nicknames (:lap :mezzano.lap.x86)
-                    (:sys.int :mezzano.internals))
-  (:export #:delimited-continuation-p
-           #:delimited-continuation
-           #:make-prompt-tag
-           #:prompt-tag
-           #:prompt-tag-p
-           #:*default-continuation-stack-size*
-           #:call-with-prompt
-           #:abort-to-prompt
-           #:resumable-p
-           #:call-with-continuation-barrier
-           #:with-continuation-barrier
-           #:suspendable-continuation-p
-           #:consumed-continuation-resumed
-           #:consumed-continuation-resumed-continuation
-           #:consumed-continuation-resumed-arguments
-           #:barrier-present
-           #:barrier-present-tag
-           #:barrier-present-barrier
-           #:unknown-prompt-tag
-           #:unknown-prompt-tag-tag))
-
 (defpackage mezzano.uuid
   (:use :cl)
   (:export
