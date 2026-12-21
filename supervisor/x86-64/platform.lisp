@@ -8,6 +8,7 @@
 
 (defun initialize-early-platform ()
   (initialize-interrupts)
+  (initialize-early-io-apics)
   (initialize-i8259)
   (initialize-early-cpu))
 
@@ -21,6 +22,7 @@
       (t
        (debug-print-line "No ACPI FADT table detected.")))
     (initialize-cpu)
+    (initialize-io-apics)
     (initialize-platform-time)
     (mezzano.supervisor.intel-8042:probe)
     (initialize-pci)
