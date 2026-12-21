@@ -581,11 +581,12 @@
   ;; X0 = car; X1 = cdr
   (:gc :no-frame :layout #* :restart t)
   (mezzano.lap.arm64:ldr :x3 (:object :x28 #.mezzano.supervisor::+thread-cons-tlab-limit+))
-  (mezzano.lap.arm64:ldr :x6 (:object :x28 #.mezzano.supervisor::+thread-cons-tlab-bump+))
-  (mezzano.lap.arm64:add :x11 :x6 16)
+  (mezzano.lap.arm64:movz :x10 16)
+  (mezzano.lap.arm64:add :x9 :x28 #.(+ (- sys.int::+tag-object+) 8 (* mezzano.supervisor::+thread-cons-tlab-bump+ 8)))
+  (mezzano.lap.arm64:ldadd :x10 :x6 (:x9))
+  (mezzano.lap.arm64:add :x11 :x6 :x10)
   (mezzano.lap.arm64:subs :xzr :x11 :x3)
   (mezzano.lap.arm64:b.hi SLOW-PATH)
-  (mezzano.lap.arm64:str :x11 (:object :x28 #.mezzano.supervisor::+thread-cons-tlab-bump+))
   ;; X6 is 16-byte aligned (looks like a fixnum to GC) until tagged.
   (mezzano.lap.arm64:orr :x6 :x6 #.sys.int::+tag-cons+)
   ;; X6 now holds a valid cons, with the CAR and CDR set to zero.
@@ -638,11 +639,12 @@
   ;; Fast path inlined from DO-CONS.
   (:gc :no-frame :layout #* :restart t)
   (mezzano.lap.arm64:ldr :x3 (:object :x28 #.mezzano.supervisor::+thread-cons-tlab-limit+))
-  (mezzano.lap.arm64:ldr :x6 (:object :x28 #.mezzano.supervisor::+thread-cons-tlab-bump+))
-  (mezzano.lap.arm64:add :x11 :x6 16)
+  (mezzano.lap.arm64:movz :x10 16)
+  (mezzano.lap.arm64:add :x9 :x28 #.(+ (- sys.int::+tag-object+) 8 (* mezzano.supervisor::+thread-cons-tlab-bump+ 8)))
+  (mezzano.lap.arm64:ldadd :x10 :x6 (:x9))
+  (mezzano.lap.arm64:add :x11 :x6 :x10)
   (mezzano.lap.arm64:subs :xzr :x11 :x3)
   (mezzano.lap.arm64:b.hi SLOW-PATH)
-  (mezzano.lap.arm64:str :x11 (:object :x28 #.mezzano.supervisor::+thread-cons-tlab-bump+))
   (mezzano.lap.arm64:orr :x6 :x6 #.sys.int::+tag-cons+)
   (:gc :no-frame :layout #*)
   (mezzano.lap.arm64:str :x0 (:car :x6))
