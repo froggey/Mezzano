@@ -266,7 +266,7 @@ Returns NIL if the entry is missing and ALLOCATE is false."
                        (or (store-alloc 1)
                            (panic "Unable to allocate new block!"))))
         (bme (block-info-for-virtual-address-1 address t)))
-    (when *pager-lazy-block-allocation-enabled*
+    (when (eql new-block sys.int::+block-map-id-lazy+)
       (incf *store-fudge-factor*))
     ;; Update the block info for this address.
     (when (not (zerop (sys.int::memref-unsigned-byte-64 bme)))
@@ -758,6 +758,7 @@ mapped, then the entry will be NIL."
           (when (block-info-lazy-block-p bme)
             (let ((new-block (or (store-alloc 1)
                                  (panic "Unable to allocate lazy block!"))))
+              (decf *store-fudge-factor*)
               (setf bme (logior (ash new-block sys.int::+block-map-id-shift+)
                                 (logand bme sys.int::+block-map-flag-mask+))
                     (sys.int::memref-unsigned-byte-64 bme-addr 0) bme)))
