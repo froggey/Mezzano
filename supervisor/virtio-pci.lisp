@@ -276,23 +276,23 @@
   "Access the device-specific portion of the header, skpping the MSI-X fields if required."
   (pci:pci-io-region/8 (virtio-legacy-pci-device-header device) (+ +virtio-legacy-pci-device-specific+ offset)))
 
-(defun (setf virtio-legacy-pci-transport-specific-header/8) (value device offset)
+(defun (setf virtio-legacy-pci-transport-device-specific-header/8) (value device offset)
   "Access the device-specific portion of the header, skpping the MSI-X fields if required."
   (setf (pci:pci-io-region/8 (virtio-legacy-pci-device-header device) (+ +virtio-legacy-pci-device-specific+ offset)) value))
 
-(defun virtio-legacy-pci-transport-specific-header/16 (device offset)
+(defun virtio-legacy-pci-transport-device-specific-header/16 (device offset)
   "Access the device-specific portion of the header, skpping the MSI-X fields if required."
   (pci:pci-io-region/16 (virtio-legacy-pci-device-header device) (+ +virtio-legacy-pci-device-specific+ offset)))
 
-(defun (setf virtio-legacy-pci-transport-specific-header/16) (value device offset)
+(defun (setf virtio-legacy-pci-transport-device-specific-header/16) (value device offset)
   "Access the device-specific portion of the header, skpping the MSI-X fields if required."
   (setf (pci:pci-io-region/16 (virtio-legacy-pci-device-header device) (+ +virtio-legacy-pci-device-specific+ offset)) value))
 
-(defun virtio-legacy-pci-transport-specific-header/32 (device offset)
+(defun virtio-legacy-pci-transport-device-specific-header/32 (device offset)
   "Access the device-specific portion of the header, skpping the MSI-X fields if required."
   (pci:pci-io-region/32 (virtio-legacy-pci-device-header device) (+ +virtio-legacy-pci-device-specific+ offset)))
 
-(defun (setf virtio-legacy-pci-transport-specific-header/32) (value device offset)
+(defun (setf virtio-legacy-pci-transport-device-specific-header/32) (value device offset)
   "Access the device-specific portion of the header, skpping the MSI-X fields if required."
   (setf (pci:pci-io-region/32 (virtio-legacy-pci-device-header device) (+ +virtio-legacy-pci-device-specific+ offset)) value))
 
