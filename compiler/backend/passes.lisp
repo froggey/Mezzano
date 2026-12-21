@@ -37,6 +37,22 @@
                                     new-vreg)
                                    (t reg))))))
 
+(defun resolve-ssa-vreg (vreg defs)
+  (loop for inst = (first (gethash vreg defs))
+        while (typep inst 'move-instruction)
+        do (setf vreg (move-source inst))
+        finally (return (values vreg inst))))
+
+(defun integer-unbox-instruction-p (inst)
+  (typep inst '(or unbox-fixnum-instruction
+                   unbox-unsigned-byte-64-instruction
+                   unbox-signed-byte-64-instruction)))
+
+(defun integer-box-instruction-p (inst)
+  (typep inst '(or box-fixnum-instruction
+                   box-unsigned-byte-64-instruction
+                   box-signed-byte-64-instruction)))
+
 (defun eliminate-redundant-boxing (backend-function)
   "Eliminate nested box/unbox instructions."
   (multiple-value-bind (uses defs)
@@ -61,22 +77,19 @@
                  (incf n)))
           (typecase inst
             (unbox-instruction
-             (let ((def (first (gethash (unbox-source inst) defs))))
-               (loop
-                  while (typep def 'move-instruction)
-                  do (setf def (first (gethash (move-source def) defs))))
+             (multiple-value-bind (src def)
+                 (resolve-ssa-vreg (unbox-source inst) defs)
+               (declare (ignore src))
                (when (or (and (typep def 'box-instruction)
                               (eql (box-type inst) (box-type def)))
-                         ;; Special case boxing various integer pairs.
-                         (and (typep inst 'unbox-unsigned-byte-64-instruction)
-                              (or (typep def 'box-fixnum-instruction)
-                                  (typep def 'box-signed-byte-64-instruction))))
+                         ;; All unboxed integer representations share 64-bit two's complement.
+                         (and (integer-unbox-instruction-p inst)
+                              (integer-box-instruction-p def)))
                  (frob (unbox-destination inst) (box-source def)))))
             (box-instruction
-             (let ((def (first (gethash (box-source inst) defs))))
-               (loop
-                  while (typep def 'move-instruction)
-                  do (setf def (first (gethash (move-source def) defs))))
+             (multiple-value-bind (src def)
+                 (resolve-ssa-vreg (box-source inst) defs)
+               (declare (ignore src))
                (when (and (typep def 'unbox-instruction)
                           (eql (box-type inst) (box-type def))
                           ;; Make sure we keep this value around if the box
@@ -111,118 +124,166 @@
     (when (eql inst instruction)
       (return t))))
 
-(defun unbox-phis-phi-is-candidate-p (backend-function uses defs bb bb-preds index phi)
-  (declare (ignore uses phi))
-  (flet ((value-type (vreg)
-           (let ((inst (first (gethash vreg defs))))
-             (typecase inst
-               (box-single-float-instruction
-                'single-float)
-               (box-double-float-instruction
-                'double-float)
-               (box-unsigned-byte-64-instruction
-                ':unsigned-byte-64)
-               (box-fixnum-instruction
-                'fixnum)
-               (constant-instruction
-                (typecase (constant-value inst)
-                  (single-float 'single-float)
-                  (double-float 'double-float)
-                  (fixnum 'fixnum)
-                  ((unsigned-byte 64) ':unsigned-byte-64)
-                  (t nil)))
-               (t nil))))
-         (pred-value (pred)
-           (nth index (jump-values (basic-block-terminator backend-function pred)))))
-    (let ((type (value-type (pred-value (first (gethash bb bb-preds))))))
-      (when (and type
-                 (every (lambda (pred)
-                          (let ((other-type (value-type (pred-value pred))))
-                            ;; Do a bit of finagling to get unsigned-byte-64s unboxed
-                            ;; FIXME: This was wrong, fixnum is not a subtype of unsigned-byte-64 (due to negative numbers)
-                            (cond ((eql type 'fixnum)
-                                   (cond ((eql other-type 'fixnum)
-                                          t)
-                                         #+nil((eql other-type ':unsigned-byte-64)
-                                          (setf type ':unsigned-byte-64)
-                                          t)
-                                         (t nil)))
-                                  ((eql type ':unsigned-byte-64)
-                                   (member other-type '(:unsigned-byte-64 #+nil fixnum)))
-                                  (t
-                                   (eql type other-type)))))
-                        (rest (gethash bb bb-preds))))
-        type))))
+(defun unbox-phis-value-types (inst)
+  (typecase inst
+    (box-single-float-instruction '(single-float))
+    (box-double-float-instruction '(double-float))
+    (box-unsigned-byte-64-instruction '(:unsigned-byte-64))
+    (box-signed-byte-64-instruction '(:signed-byte-64))
+    (box-fixnum-instruction '(fixnum :signed-byte-64))
+    (constant-instruction
+     (typecase (constant-value inst)
+       (single-float '(single-float))
+       (double-float '(double-float))
+       ((unsigned-byte 62) '(fixnum :unsigned-byte-64 :signed-byte-64))
+       ((signed-byte 63) '(fixnum :signed-byte-64))
+       ((unsigned-byte 63) '(:unsigned-byte-64 :signed-byte-64))
+       ((unsigned-byte 64) '(:unsigned-byte-64))
+       ((signed-byte 64) '(:signed-byte-64))))))
 
-(defun unbox-phis-1 (backend-function basic-blocks bb-preds)
-  "Attempt to represent phi nodes unboxed."
+(defun build-phi-predecessor-jumps (backend-function basic-blocks bb-preds)
+  (let ((bb-jumps (make-hash-table :test 'eq))
+        (phi-loc (make-hash-table :test 'eq))
+        (phis '()))
+    (dolist (bb (rest basic-blocks))
+      (let* ((preds (gethash bb bb-preds))
+             (jumps (when (and (label-phis bb) preds)
+                      (loop for pred in preds
+                            for term = (basic-block-terminator backend-function pred)
+                            unless (and (typep term 'jump-instruction)
+                                        (eql (jump-target term) bb))
+                              do (return nil)
+                            collect term))))
+        (when jumps
+          (setf (gethash bb bb-jumps) jumps)
+          (loop for index from 0
+                for phi in (label-phis bb)
+                do (setf (gethash phi phi-loc) (cons bb index))
+                   (push phi phis)))))
+    (values bb-jumps phi-loc (nreverse phis))))
+
+(defun collect-unbox-phi-web (seed-phi bb-jumps phi-loc defs uses mv-flow)
+  "Walk backward-reachable value phis from SEED-PHI and intersect their external types."
+  (let ((web '())
+        (worklist (list seed-phi))
+        (types :all))
+    (loop while worklist
+          for p = (pop worklist)
+          unless (member p web)
+            do (push p web)
+               (let ((loc (gethash p phi-loc)))
+                 (dolist (term (gethash (car loc) bb-jumps))
+                   (multiple-value-bind (val def)
+                       (resolve-ssa-vreg (nth (cdr loc) (jump-values term)) defs)
+                     (cond ((and (gethash val phi-loc)
+                                 (eql (virtual-register-kind val) :value))
+                            (unless (member val web)
+                              (push val worklist)))
+                           (t
+                            (when (eql (gethash term mv-flow) :multiple)
+                              (return-from collect-unbox-phi-web nil))
+                            (let ((vt (unbox-phis-value-types def)))
+                              (setf types (if (eql types :all)
+                                              vt
+                                              (intersection types vt)))
+                              (unless types
+                                (return-from collect-unbox-phi-web nil)))))))))
+    ;; Reject dead self-cycles, empty intersections, and fixnum-only webs.
+    (when (or (eql types :all) (member 'fixnum types))
+      (return-from collect-unbox-phi-web nil))
+    ;; Ensure no external use requires inserting a box while multiple values are active.
+    (dolist (p web)
+      (dolist (user (gethash p uses))
+        (when (eql (gethash user mv-flow) :multiple)
+          (cond ((typep user 'jump-instruction)
+                 (loop for val in (jump-values user)
+                       for target-phi in (label-phis (jump-target user))
+                       when (and (eql val p) (not (member target-phi web)))
+                         do (return-from collect-unbox-phi-web nil)))
+                (t
+                 (return-from collect-unbox-phi-web nil))))))
+    (values web (first types))))
+
+(defun unbox-phi-web (backend-function web type bb-jumps phi-loc defs uses)
+  (multiple-value-bind (new-kind unbox-class box-class)
+      (ecase type
+        (single-float
+         (values :single-float 'unbox-single-float-instruction 'box-single-float-instruction))
+        (double-float
+         (values :double-float 'unbox-double-float-instruction 'box-double-float-instruction))
+        (:unsigned-byte-64
+         (values :integer 'unbox-unsigned-byte-64-instruction 'box-unsigned-byte-64-instruction))
+        (:signed-byte-64
+         (values :integer 'unbox-signed-byte-64-instruction 'box-signed-byte-64-instruction)))
+    ;; Unbox external incoming values (or bypass moves from phis already in WEB)
+    ;; before rewriting external uses.
+    (dolist (p web)
+      (let ((loc (gethash p phi-loc)))
+        (dolist (term (gethash (car loc) bb-jumps))
+          (let* ((index (cdr loc))
+                 (orig (nth index (jump-values term)))
+                 (val (resolve-ssa-vreg orig defs)))
+            (cond ((member val web)
+                   (setf (nth index (jump-values term)) val))
+                  (t
+                   (let ((temp (make-instance 'virtual-register :kind new-kind)))
+                     (insert-before backend-function term
+                                    (make-instance unbox-class
+                                                   :source orig
+                                                   :destination temp))
+                     (setf (nth index (jump-values term)) temp))))))))
+    ;; Box before external uses to keep new live ranges short, then update phi kinds.
+    (dolist (p web)
+      (dolist (user (gethash p uses))
+        (cond ((typep user 'jump-instruction)
+               (let ((temp nil))
+                 (loop for slot on (jump-values user)
+                       for target-phi in (label-phis (jump-target user))
+                       when (and (eql (car slot) p)
+                                 (not (member target-phi web)))
+                         do (unless temp
+                              (setf temp (make-instance 'virtual-register))
+                              (insert-before backend-function user
+                                             (make-instance box-class
+                                                            :source p
+                                                            :destination temp)))
+                            (setf (car slot) temp))))
+              (t
+               (let ((temp (make-instance 'virtual-register)))
+                 (insert-before backend-function user
+                                (make-instance box-class
+                                               :source p
+                                               :destination temp))
+                 (replace-all-registers user
+                                        (lambda (reg)
+                                          (cond ((eql reg p) temp)
+                                                (t reg))))))))
+      (setf (slot-value p '%kind) new-kind))
+    (length web)))
+
+(defun unbox-phis-1 (backend-function bb-jumps phi-loc phis)
   (multiple-value-bind (uses defs)
       (build-use/def-maps backend-function)
-    (dolist (bb (rest basic-blocks))
-      (loop
-         for index from 0
-         for phi in (label-phis bb)
-         when (eql (virtual-register-kind phi) :value)
-         do
-         ;; If all definitions of this phi are box or constant instructions
-         ;; with the same type, then replace it with a new phi of the
-         ;; appropriate type.
-           (let ((type (unbox-phis-phi-is-candidate-p backend-function uses defs bb bb-preds index phi)))
-             (when (and type
-                        ;; Don't bother if it was a fixnum all along.
-                        (not (eql type 'fixnum)))
-               ;; Insert unbox instructions before every definition of the phi.
-               (dolist (pred (gethash bb bb-preds))
-                 (let* ((term (basic-block-terminator backend-function pred))
-                        (value (nth index (jump-values term)))
-                        (temp (make-instance 'virtual-register
-                                             :kind (ecase type
-                                                     (single-float :single-float)
-                                                     (double-float :double-float)
-                                                     (:unsigned-byte-64 :integer)))))
-                   (insert-before backend-function term
-                                  (make-instance (ecase type
-                                                   (single-float 'unbox-single-float-instruction)
-                                                   (double-float 'unbox-double-float-instruction)
-                                                   (:unsigned-byte-64 'unbox-unsigned-byte-64-instruction))
-                                                 :source value
-                                                 :destination temp))
-                   (setf (nth index (jump-values term)) temp)))
-               ;; Insert box instructions before every use of the phi.
-               ;; Insert before each use to keep new live ranges short.
-               (dolist (user (gethash phi uses))
-                 (let ((temp (make-instance 'virtual-register)))
-                   (insert-before backend-function user
-                                  (make-instance (ecase type
-                                                   (single-float 'box-single-float-instruction)
-                                                   (double-float 'box-double-float-instruction)
-                                                   (:unsigned-byte-64 'box-unsigned-byte-64-instruction))
-                                                 :source phi
-                                                 :destination temp))
-                   (replace-all-registers user
-                                          (lambda (reg)
-                                            (cond ((eql reg phi)
-                                                   temp)
-                                                  (t reg))))))
-               ;; Change the phi kind.
-               (setf (slot-value phi '%kind) (ecase type
-                                               (single-float :single-float)
-                                               (double-float :double-float)
-                                               (:unsigned-byte-64 :integer)))
-               (return-from unbox-phis-1 t))))))
-  nil)
+    (let ((mv-flow (multiple-value-flow backend-function nil)))
+      (dolist (seed-phi phis 0)
+        (when (eql (virtual-register-kind seed-phi) :value)
+          (multiple-value-bind (web type)
+              (collect-unbox-phi-web seed-phi bb-jumps phi-loc defs uses mv-flow)
+            (when web
+              (return (unbox-phi-web backend-function web type bb-jumps phi-loc defs uses)))))))))
 
 (defun unbox-phis (backend-function)
-  "Attempt to represent phi nodes unboxed."
+  "Attempt to represent SSA phi nodes unboxed."
   (multiple-value-bind (basic-blocks bb-preds bb-succs)
       (build-cfg backend-function)
     (declare (ignore bb-succs))
-    (let ((total 0))
-      ;; UNBOX-PHIS-1 needs to rebuild the use/def map after changing things.
-      (loop
-         until (not (unbox-phis-1 backend-function basic-blocks bb-preds))
-         do (incf total))
-      total)))
+    (multiple-value-bind (bb-jumps phi-loc phis)
+        (build-phi-predecessor-jumps backend-function basic-blocks bb-preds)
+      (let ((total 0))
+        (loop for n = (unbox-phis-1 backend-function bb-jumps phi-loc phis)
+              until (zerop n)
+              do (incf total n))
+        total))))
 
 (defun lower-one-local-variable (backend-function binding)
   (let* ((var (bind-local-ast binding))
