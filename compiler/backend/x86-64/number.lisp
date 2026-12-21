@@ -1200,12 +1200,12 @@
                          :destination result))))
 
 (define-builtin mezzano.runtime::%fast-sb64-logand ((lhs rhs) result)
-  (cond ((constant-value-p rhs '(eql #xFFFFFFFFFFFFFFFF))
+  (cond ((constant-value-p rhs '(eql -1))
          (emit (make-instance 'ir:move-instruction
                               :source lhs
                               :destination result))
          (finish))
-        ((constant-value-p lhs '(eql #xFFFFFFFFFFFFFFFF))
+        ((constant-value-p lhs '(eql -1))
          (emit (make-instance 'ir:move-instruction
                               :source rhs
                               :destination result))
