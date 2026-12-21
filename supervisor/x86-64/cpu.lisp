@@ -861,33 +861,16 @@ This is a one-shot timer and must be reset after firing."
   (declare (ignore interrupt-frame info))
   (panic "Got LAPIC error interrupt"))
 
-(defun lapic-timer-calibrate-1 ()
-  (let ((initial-time (get-internal-run-time))
-        (start-time nil)
-        (end-time nil)
-        (end-counter nil))
-    ;; Wait for the start of this tick.
-    (loop
-       (setf start-time (get-internal-run-time))
-       (when (not (eq start-time initial-time))
-         (return)))
-    ;; Start timer with the maximum count value
+(defun lapic-timer-calibrate-pit ()
+  "Measure LAPIC ticks over one PIT interval, excluding the initial boundary wait."
+  (let ((start-time (wait-for-next-pit-tick (get-internal-run-time))))
     (setf (lapic-reg +lapic-reg-timer-initial-count+) #xFFFFFFFF)
-    ;; Wait for next tick.
-    (loop
-       (setf end-time (get-internal-run-time))
-       (when (not (eq end-time start-time))
-         (return)))
-    ;; Read current count & stop timer.
-    (setf end-counter (lapic-reg +lapic-reg-timer-current-count+))
-    (setf (lapic-reg +lapic-reg-timer-initial-count+) 0)
-    (let* ((cycles (- #xFFFFFFFF end-counter))
-           (total-time (- end-time start-time))
-           ;; Use single floats here. Rationals & double-floats require
-           ;; allocation and this is called too early for that.
-           (time (/ (float total-time) internal-time-units-per-second))
-           (cycles-per-second (/ cycles time)))
-      cycles-per-second)))
+    (let* ((end-time (wait-for-next-pit-tick start-time))
+           (cycles (- #xFFFFFFFF (lapic-reg +lapic-reg-timer-current-count+))))
+      (setf (lapic-reg +lapic-reg-timer-initial-count+) 0)
+      ;; Single floats avoid allocating ratios or double floats during boot.
+      (/ (float cycles)
+         (/ (float (- end-time start-time)) internal-time-units-per-second)))))
 
 ;; Assume LAPIC timers across CPUs tick at the same rate.
 ;; This is a fixnum, timer cycles per second.
@@ -896,10 +879,9 @@ This is a one-shot timer and must be reset after firing."
 ;; TODO: Be more clever when picking the divisor.
 ;; Should dynamically adjust so a goldilocks calibration value is returned.
 (defun lapic-timer-calibrate ()
-  (let ((n (lapic-timer-calibrate-1)))
-    (dotimes (i 5)
-      (setf n (/ (+ n (lapic-timer-calibrate-1)) 2)))
-    (setf *lapic-timer-calibration* (truncate n))))
+  "Use the PIT directly; the calibrated TSC has the same underlying reference."
+  (setf *lapic-timer-calibration*
+        (truncate (calibrate-smoothed #'lapic-timer-calibrate-pit))))
 
 ;; These two functions are interrupt-safe, they must not use
 ;; floats, bignums or ratios when converting.
