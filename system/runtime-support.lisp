@@ -452,16 +452,17 @@
     (setf (mezzano.runtime::instance-access-by-name new-class 'mezzano.clos::prototype)
           mezzano.clos::*secret-unbound-value*)
     (setf (mezzano.runtime::instance-access-by-name new-class 'mezzano.clos::slot-storage-layout)
-          (make-layout :class new-class
-                       :hash (mezzano.runtime::instance-access-by-name
-                              new-class 'mezzano.clos::hash)
-                       :obsolete nil
-                       :heap-size (structure-definition-size sdef)
-                       :heap-layout (layout-heap-layout (structure-definition-layout sdef))
-                       :area (structure-definition-area sdef)
-                       :instance-slots (convert-structure-definition-instance-slots sdef)
-                       ;; TODO
-                       :compatible (make-array 0 :area :wired)))
+          (make-layout-with-compatible
+           :class new-class
+           :hash (mezzano.runtime::instance-access-by-name
+                  new-class 'mezzano.clos::hash)
+           :obsolete nil
+           :heap-size (structure-definition-size sdef)
+           :heap-layout (layout-heap-layout (structure-definition-layout sdef))
+           :area (structure-definition-area sdef)
+           :instance-slots (convert-structure-definition-instance-slots sdef)
+           :parent-layout (mezzano.runtime::instance-access-by-name
+                           parent-class 'mezzano.clos::slot-storage-layout)))
     (setf (mezzano.runtime::instance-access-by-name new-class 'mezzano.clos::source-location)
           source-location)
     (pushnew new-class
@@ -493,16 +494,25 @@
 (defun structure-definition-trivially-compatible-p (existing-structure-class sdef)
   (let* ((parent (structure-definition-parent sdef))
          (parent-class (or (and parent (%defstruct parent))
-                           (find-class 'structure-object))))
+                           (find-class 'structure-object)))
+         (existing-layout (mezzano.runtime::instance-access-by-name
+                           existing-structure-class 'mezzano.clos::slot-storage-layout))
+         (existing-compatible (sys.int::layout-compatible existing-layout))
+         (parent-layout (mezzano.runtime::instance-access-by-name
+                         parent-class 'mezzano.clos::slot-storage-layout)))
     (and (eql (mezzano.runtime::instance-access-by-name existing-structure-class 'mezzano.clos::name)
               (structure-definition-name sdef))
          (eql (mezzano.runtime::instance-access-by-name existing-structure-class 'mezzano.clos::parent)
               parent-class)
+         (if parent-layout
+             (and (> (length existing-compatible) 1)
+                  (eq (svref existing-compatible 1) parent-layout))
+             (eql (length existing-compatible) 1))
          (eql (mezzano.runtime::instance-access-by-name existing-structure-class 'mezzano.clos::allocation-area)
               (structure-definition-area sdef))
-         (eql (sys.int::layout-heap-size (mezzano.runtime::instance-access-by-name existing-structure-class 'mezzano.clos::slot-storage-layout))
+         (eql (sys.int::layout-heap-size existing-layout)
               (structure-definition-size sdef))
-         (equal (sys.int::layout-heap-layout (mezzano.runtime::instance-access-by-name existing-structure-class 'mezzano.clos::slot-storage-layout))
+         (equal (sys.int::layout-heap-layout existing-layout)
                 (sys.int::layout-heap-layout (structure-definition-layout sdef)))
          (eql (mezzano.runtime::instance-access-by-name existing-structure-class 'mezzano.clos::sealed)
               (structure-definition-sealed sdef))

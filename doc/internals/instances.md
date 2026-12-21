@@ -30,6 +30,7 @@ It's a `sealed` structure-object allocated in the `wired` area with the followin
 * `HEAP-LAYOUT` - Used by the GC to know which words of the object contain Lisp values and which contain unboxed data. Either `NIL` meaning no values, `T` meaning all words contain values to be scanned, or a `SIMPLE-BIT-VECTOR` the size of the object with a `1` bit indicating that word contains a Lisp value.
 * `AREA` - Allocation area in which the object should be allocated.
 * `INSTANCE-SLOTS` - A `SIMPLE-VECTOR` containing two adjacent entries per slot in the instance. The first entry is the name of the slot, the second entry is the `location` of the slot in the instance.
+* `COMPATIBLE` - A wired `SIMPLE-VECTOR` of layouts this layout is compatible with, starting with itself followed by its ancestor structure layouts (or just itself for standard classes).
 
 Layouts are allocated in the `wired` area since they are used by the GC. Allowing them to be movable would complicate the GC.
 

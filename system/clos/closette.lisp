@@ -1062,16 +1062,14 @@ Other arguments are included directly."
                                         (safe-class-slots class)))
          (instance-slot-vector
           (make-array (* (length instance-slots) 2)))
-         (layout (sys.int::make-layout
+         (layout (sys.int::make-layout-with-compatible
                   :class class
                   :hash (safe-class-hash class)
                   :obsolete nil
                   :heap-size (compute-class-heap-size class instance-slots)
                   :heap-layout t
                   :area (std-slot-value class 'allocation-area)
-                  :instance-slots instance-slot-vector
-                  ;; TODO (should just be self)
-                  :compatible (make-array 0 :area :wired))))
+                  :instance-slots instance-slot-vector)))
     (loop
        for i from 0 by 2
        for slot in instance-slots
