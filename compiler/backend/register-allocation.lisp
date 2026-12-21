@@ -207,14 +207,14 @@
 
 (defun number-virtual-registers (backend-function)
   (let ((vreg-to-id (make-hash-table :test 'eq))
-        (id-to-vreg (make-array 0 :adjustable t :fill-pointer 0)))
+        (id-to-vreg (make-array 64 :adjustable t :fill-pointer 0)))
     (flet ((add (reg)
              (when (and (typep reg 'ir:virtual-register)
                         (not (gethash reg vreg-to-id nil)))
                (setf (gethash reg vreg-to-id) (vector-push-extend reg id-to-vreg)))))
       (ir:do-instructions (inst backend-function)
-        (mapcar #'add (ir:instruction-inputs inst))
-        (mapcar #'add (ir:instruction-outputs inst))))
+        (mapc #'add (ir:instruction-inputs inst))
+        (mapc #'add (ir:instruction-outputs inst))))
     (values vreg-to-id id-to-vreg)))
 
 (deftype vreg-id () 'fixnum)
