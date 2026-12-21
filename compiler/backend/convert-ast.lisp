@@ -343,7 +343,7 @@
                          :function 'mezzano.runtime::%%object-of-type-p
                          :arguments (list fref-function funcallable-instance-tag)))
     (emit (make-instance 'branch-instruction
-                         :value is-undefined
+                         :value is-funcallable-instance
                          :true-target is-undefined-label
                          :false-target is-not-funcallable-instance-label))
     (emit is-undefined-label)
