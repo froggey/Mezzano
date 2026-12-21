@@ -116,7 +116,7 @@
 
 (defmethod ra:instruction-clobbers ((instruction ir:make-dx-typed-vector-instruction) (architecture c:x86-64-target))
   (if (ir:make-dx-typed-vector-zero-fill-p instruction)
-      '(:rax :rcx)
+      '(:rax :rcx :rdi)
       '()))
 
 (defmethod ra:instruction-clobbers ((instruction ir:make-dx-closure-instruction) (architecture c:x86-64-target))
