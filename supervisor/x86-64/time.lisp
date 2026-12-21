@@ -28,13 +28,11 @@
         finally (return time)))
 
 (defun calibrate-smoothed (sample)
-  "Take six samples, averaging each new sample with the previous estimate."
   (let ((estimate (funcall sample)))
     (dotimes (i 5 estimate)
       (setf estimate (/ (+ estimate (funcall sample)) 2)))))
 
 (defun calibrate-tsc-1 ()
-  "Return the number of TSC cycles per second, using the PIT reference."
   (let* ((start-time (wait-for-next-pit-tick (get-internal-run-time)))
          (start-cycle (sys.int::tsc))
          (end-time (wait-for-next-pit-tick start-time))
