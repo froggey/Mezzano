@@ -158,13 +158,17 @@
    1))
 
 (sys.int::defglobal *physical-lock*)
+(sys.int::defglobal *physical-page-exists-hint* 0
+  "Most recently matching boot memory map entry; checked again on every lookup.")
 
 ;; Bootloader does everything for us. How kind.
 (defun initialize-physical-allocator ()
   (when (not (boundp '*physical-lock*))
     ;; First boot.
     (setf *physical-lock* :unlocked
-          *verbose-physical-allocation* nil)))
+          *verbose-physical-allocation* nil))
+  ;; Reset on every boot for the current boot memory map.
+  (setf *physical-page-exists-hint* 0))
 
 (declaim (inline verbose-physical-allocation-p))
 (defun verbose-physical-allocation-p ()
@@ -246,10 +250,19 @@ If MANDATORY-P is non-NIL, it should be a string describing the allocation."
     frame))
 
 (defun physical-page-exists (page-number)
-  (let ((page (* page-number +4k-page-size+)))
-    (dotimes (i (n-memory-map-entries) nil)
+  (let ((page (* page-number +4k-page-size+))
+        (count (n-memory-map-entries))
+        (hint *physical-page-exists-hint*))
+    ;; Re-validate the cached entry on every lookup so a stale or racy hint is harmless.
+    (when (and (<= 0 hint)
+               (< hint count)
+               (<= (memory-map-entry-start hint) page)
+               (< page (memory-map-entry-end hint)))
+      (return-from physical-page-exists t))
+    (dotimes (i count nil)
       (when (and (<= (memory-map-entry-start i) page)
                  (< page (memory-map-entry-end i)))
+        (setf *physical-page-exists-hint* i)
         (return t)))))
 
 (defun release-physical-pages-1 (page-number n-pages buddy-allocator-address max-order)
