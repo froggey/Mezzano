@@ -55,6 +55,7 @@
 
 (defglobal *gc-cycles* 0 "Number of collections performed.")
 (defglobal *gc-epoch* 0)
+(defglobal *gc-last-major-epoch* 0)
 (defglobal *gc-time* 0.0 "Time in seconds taken by the GC so far.")
 
 (defun gc-reset-stats ()
@@ -2178,6 +2179,8 @@ Additionally update the card table offset fields and clear the mark bits."
   (when *gc-enable-logging*
     (gc-dump-area-state))
   (incf *gc-epoch*)
+  (when force-major
+    (setf *gc-last-major-epoch* *gc-epoch*))
   (gc-log "GC complete")
   (mezzano.supervisor::set-gc-light nil))
 

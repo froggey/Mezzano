@@ -28,8 +28,8 @@
   (storage-epoch *gc-epoch*)
   (synchronized nil :read-only t)
   lock
-  ;; If true, then all keys are stable over GCs and no rehashing is required
-  ;; when the GC epoch changes.
+  ;; T/:MANDATORY if all keys are stable over all GCs, or :OLD-GENERATION
+  ;; if all keys are stable over minor GCs (strong EQ/EQL tables only).
   (gc-invariant t)
   (weakness nil :read-only t :type (member nil :key :value :key-or-value :key-and-value)))
 
@@ -130,6 +130,17 @@
 (defun hash-table-enforce-gc-invariant-keys (hash-table)
   (eql (hash-table-gc-invariant hash-table) :mandatory))
 
+(defun object-hash-minor-gc-invariant-p (object test)
+  "Returns true if an object's hash will stay the same after a minor GC cycle."
+  (or (object-hash-gc-invariant-under-test object test)
+      ;; Only EQ/EQL qualify; an old EQUAL cons can still reference young objects.
+      (and (member test '(eq eql))
+           (let* ((address (lisp-object-address object))
+                  (tag (ldb +address-tag+ address)))
+             (and (or (eql tag +address-tag-general+)
+                      (eql tag +address-tag-cons+))
+                  (logtest address +address-old-generation+))))))
+
 (defmacro with-hash-table-lock ((hash-table) &body body)
   (let ((sym (gensym)))
     `(let ((,sym ,hash-table))
@@ -214,7 +225,8 @@
     (when (eql (hash-table-gc-invariant hash-table) :mandatory)
       (error "Hash-table key ~S is not gc-invariant under hash-table test ~S"
              key (hash-table-test hash-table)))
-    ;; Hash table is no longer invariant.
+    ;; Hash table is no longer invariant. Don't try to keep :OLD-GENERATION on
+    ;; insert, since KEY may have been promoted after its slot was computed.
     (setf (hash-table-gc-invariant hash-table) nil)))
 
 (defun gethash (key hash-table &optional default)
@@ -250,7 +262,7 @@
     (setf (hash-table-%count hash-table) 0
           (hash-table-used hash-table) 0
           ;; Make sure to preserve :MANDATORY.
-          (hash-table-gc-invariant hash-table) (or (hash-table-gc-invariant hash-table) t)
+          (hash-table-gc-invariant hash-table) (if (hash-table-enforce-gc-invariant-keys hash-table) :mandatory t)
           (hash-table-storage hash-table) (make-array (length (hash-table-storage hash-table))
                                                       :initial-element *hash-table-unbound-value*))
     hash-table))
@@ -325,7 +337,8 @@
            ;; So update the invariant state *after* finding it, to avoid the update getting lost.
            ;; This can occur if this is the first key being put in an a hash table that
            ;; was created in an older GC epoch.
-           (hash-table-update-gc-invariant hash-table key)
+           (unless ,(if weakp nil 'slot)
+             (hash-table-update-gc-invariant hash-table key))
            (cond
              (slot
               ;; Replacing an existing entry
@@ -379,7 +392,8 @@
        (defun ,cashash (old-value new-value key hash-table default)
          (multiple-value-bind (slot free-slot)
              (,find-hash-table-slot key hash-table)
-           (hash-table-update-gc-invariant hash-table key)
+           (unless ,(if weakp nil 'slot)
+             (hash-table-update-gc-invariant hash-table key))
            (cond
              (slot
               ;; Replacing an existing entry
@@ -486,14 +500,19 @@ The second return value is the first available/empty slot in the hash-table for 
 Requires at least one completely unbound slot to terminate."
          (declare (optimize speed (safety 0))
                   (type hash-table hash-table))
-         (if (hash-table-gc-invariant hash-table)
+         (if (member (hash-table-gc-invariant hash-table) '(t :mandatory))
              (,find-hash-table-slot-1 key hash-table)
              (loop
-               (let ((epoch *gc-epoch*))
+               (let ((epoch *gc-epoch*)
+                     (major-epoch *gc-last-major-epoch*)
+                     (old-generation-p (eq (hash-table-gc-invariant hash-table) :old-generation)))
                  (multiple-value-bind (offset free-slot)
                      (,find-hash-table-slot-1 key hash-table)
-                   (when (and (eql epoch *gc-epoch*)
-                              (eql (hash-table-storage-epoch hash-table) *gc-epoch*))
+                   (when (if old-generation-p
+                             (and (>= (hash-table-storage-epoch hash-table) major-epoch)
+                                  (eql major-epoch *gc-last-major-epoch*))
+                             (and (eql epoch *gc-epoch*)
+                                  (eql (hash-table-storage-epoch hash-table) *gc-epoch*)))
                      (return (values offset free-slot)))
                    (,hash-table-rehash hash-table nil))))))
        (defun ,hash-table-rehash (hash-table resize-p)
@@ -509,7 +528,8 @@ is below the rehash-threshold."
                                (if (floatp (hash-table-rehash-size hash-table))
                                    (ceiling (* old-size (hash-table-rehash-size hash-table)))
                                    (+ old-size (hash-table-rehash-size hash-table)))
-                               old-size))))
+                               old-size)))
+                (minor-invariant-p ,(if weakp nil `(member (hash-table-test hash-table) '(eq eql)))))
            (setf (hash-table-storage hash-table) (make-array ,(if weakp
                                                                   'new-size
                                                                   '(* new-size 2))
@@ -517,9 +537,9 @@ is below the rehash-threshold."
                  (hash-table-%count hash-table) 0
                  (hash-table-used hash-table) 0
                  ;; Make sure to preserve :MANDATORY.
-                 (hash-table-gc-invariant hash-table) (or (hash-table-gc-invariant hash-table) t)
+                 (hash-table-gc-invariant hash-table) (if (hash-table-enforce-gc-invariant-keys hash-table) :mandatory t)
                  (hash-table-storage-epoch hash-table) *gc-epoch*)
-           (dotimes (i old-size hash-table)
+           (dotimes (i old-size)
              ,(if weakp
                   `(let ((entry (aref old-storage i)))
                      (unless (or (eq entry *hash-table-unbound-value*)
@@ -542,6 +562,9 @@ is below the rehash-threshold."
                          (value (aref old-storage (1+ (* i 2)))))
                      (unless (or (eq key *hash-table-unbound-value*)
                                  (eq key *hash-table-tombstone*))
+                       (when (and minor-invariant-p
+                                  (not (object-hash-minor-gc-invariant-p key (hash-table-test hash-table))))
+                         (setf minor-invariant-p nil))
                        (when (and (hash-table-gc-invariant hash-table)
                                   (not (object-hash-gc-invariant-under-test key (hash-table-test hash-table))))
                          ;; Hash table is no longer invariant.
@@ -553,7 +576,14 @@ is below the rehash-threshold."
                          (incf (hash-table-used hash-table))
                          (incf (hash-table-%count hash-table))
                          (setf (hash-table-key-at hash-table free-slot) key
-                               (hash-table-value-at hash-table free-slot) value)))))))))))
+                               (hash-table-value-at hash-table free-slot) value))))))
+           (when (and minor-invariant-p
+                      (null (hash-table-gc-invariant hash-table))
+                      (eql (hash-table-storage-epoch hash-table) *gc-epoch*))
+             ;; All keys were old/invariant and no GC occurred during the rehash.
+             ;; A major GC after this point will invalidate storage-epoch.
+             (setf (hash-table-gc-invariant hash-table) :old-generation))
+           hash-table)))))
 
 (defmacro define-optimized-hash-table-functions (name test-fn hash-fn)
   `(progn
