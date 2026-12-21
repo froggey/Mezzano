@@ -56,21 +56,23 @@
   (:gc :no-frame :layout #*0)
   ;; Argument setup.
   (sys.lap-x86:mov64 :rbx :r8) ; function
-  (sys.lap-x86:mov64 :r8 :rsp) ; sp
   (sys.lap-x86:mov64 :r9 :rbp) ; fp
-  ;; Test if interrupts are enabled.
+  ;; Save interrupt state before modifying flags.
   (sys.lap-x86:pushf)
   (:gc :no-frame :layout #*00)
-  (sys.lap-x86:test64 (:rsp) #x200)
-  (sys.lap-x86:jnz INTERRUPTS-ENABLED)
-  ;; Interrupts are already disabled, tail-call to the function.
-  (sys.lap-x86:add64 :rsp 8) ; drop pushed flags.
-  (sys.lap-x86:jmp (:object :rbx 0))
-  INTERRUPTS-ENABLED
-  ;; Save the old stack pointer.
-  (sys.lap-x86:mov64 (:rsp) :rbp) ; overwrite the saved interrupt state.
+  (sys.lap-x86:pop :rax)
+  (:gc :no-frame :layout #*0)
+  ;; Build a frame and save R15 on the caller's stack.
+  (sys.lap-x86:push :rbp)
+  (:gc :no-frame :layout #*00)
   (sys.lap-x86:mov64 :rbp :rsp)
   (:gc :frame)
+  (sys.lap-x86:sub64 :rsp 16)
+  (sys.lap-x86:mov64 (:stack 1) :r15)
+  (:gc :frame :layout #*01)
+  (sys.lap-x86:mov64 :r8 :rsp) ; sp
+  (sys.lap-x86:test64 :rax #x200)
+  (sys.lap-x86:jz INTERRUPTS-DISABLED)
   ;; Disable interrupts after setting up the frame, not before.
   ;; Modifying the normal stack may cause page-faults which can't
   ;; occur with interrupts disabled.
@@ -78,19 +80,30 @@
   ;; Switch over to the wired stack.
   (sys.lap-x86:fs)
   (sys.lap-x86:mov64 :rsp (:object-location nil #.+x86-64-cpu-wired-stack-pointer+))
-  ;; Call function, argument were setup above.
+  ;; Call function, arguments were setup above.
   (sys.lap-x86:call (:object :rbx 0))
-  (:gc :frame :multiple-values 0)
+  (:gc :frame :layout #*01 :multiple-values 0)
   ;; Switch back to the old stack.
   ;; Do not restore :RBP here, that would touch the old stack with
   ;; interrupts disabled.
-  (sys.lap-x86:mov64 :rsp :rbp)
+  (sys.lap-x86:lea64 :rsp (:rbp -16))
   ;; Reenable interrupts, must not be done when on the wired stack.
   (sys.lap-x86:sti)
-  ;; Now safe to restore :RBP.
-  (sys.lap-x86:pop :rbp)
+  ;; Now safe to restore R15 and RBP.
+  (sys.lap-x86:mov64 :r15 (:stack 1))
+  (:gc :frame :multiple-values 0)
+  (sys.lap-x86:leave)
   (:gc :no-frame :layout #*0 :multiple-values 0)
   ;; Done, return.
+  (sys.lap-x86:ret)
+  INTERRUPTS-DISABLED
+  (:gc :frame :layout #*01)
+  (sys.lap-x86:call (:object :rbx 0))
+  (:gc :frame :layout #*01 :multiple-values 0)
+  (sys.lap-x86:mov64 :r15 (:stack 1))
+  (:gc :frame :multiple-values 0)
+  (sys.lap-x86:leave)
+  (:gc :no-frame :layout #*0 :multiple-values 0)
   (sys.lap-x86:ret))
 
 ;;; Low-level interrupt support.

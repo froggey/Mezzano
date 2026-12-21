@@ -18,6 +18,10 @@
   (sys.lap-x86:xor32 :ecx :ecx)
   (sys.lap-x86:mov64 :r8 :r14)
   (sys.lap-x86:sti)
+  (:gc :no-frame :layout #*1000)
+  (sys.lap-x86:pop :r15)
+  (:gc :no-frame :layout #*000)
+  (sys.lap-x86:add64 :rsp 16) ; drop padding & saved frame pointer
   (:gc :no-frame :layout #*0)
   (sys.lap-x86:ret))
 
@@ -82,6 +86,10 @@
   (sys.lap-x86:mov64 :rbp (:object :r8 #.+thread-state-rbp+))
   ;; Reenable interrupts. Must be done before touching the thread stack.
   (sys.lap-x86:sti)
+  (:gc :no-frame :layout #*1000)
+  (sys.lap-x86:pop :r15)
+  (:gc :no-frame :layout #*000)
+  (sys.lap-x86:add64 :rsp 16) ; drop padding & saved frame pointer
   (:gc :no-frame :layout #*0)
   ;; No value return.
   (sys.lap-x86:xor32 :ecx :ecx)
@@ -131,22 +139,29 @@
 
 (defun convert-thread-to-full-save (thread)
   (when (not (thread-full-save-p thread))
-    (setf (thread-state-rcx-value thread) 0
-          (thread-state-rbx-value thread) nil
-          (thread-state-r8-value thread) nil
-          (thread-state-r9-value thread) nil
-          (thread-state-r10-value thread) nil
-          (thread-state-r11-value thread) nil
-          (thread-state-r12-value thread) nil
-          (thread-state-r13-value thread) nil
-          (thread-state-r14-value thread) nil
-          (thread-state-rip thread) (sys.int::%object-ref-unsigned-byte-64
-                                     #'%%full-save-return-thunk
-                                     sys.int::+function-entry-point+)
-          (thread-state-cs thread) #x08
-          (thread-state-ss thread) #x00
-          (thread-state-rflags thread) #x202
-          (thread-full-save-p thread) t)))
+    ;; Unwrap the partial frame, leaving the return address at RSP.
+    (let* ((sp (thread-state-rsp thread))
+           (r15 (sys.int::memref-t sp 0))
+           (fp (sys.int::memref-unsigned-byte-64 sp 2)))
+      (incf (thread-state-rsp thread) 24)
+      (setf (thread-state-r15-value thread) r15
+            (thread-state-rbp thread) fp
+            (thread-state-rcx-value thread) 0
+            (thread-state-rbx-value thread) nil
+            (thread-state-r8-value thread) nil
+            (thread-state-r9-value thread) nil
+            (thread-state-r10-value thread) nil
+            (thread-state-r11-value thread) nil
+            (thread-state-r12-value thread) nil
+            (thread-state-r13-value thread) nil
+            (thread-state-r14-value thread) nil
+            (thread-state-rip thread) (sys.int::%object-ref-unsigned-byte-64
+                                       #'%%full-save-return-thunk
+                                       sys.int::+function-entry-point+)
+            (thread-state-cs thread) #x08
+            (thread-state-ss thread) #x00
+            (thread-state-rflags thread) #x202
+            (thread-full-save-p thread) t))))
 
 (sys.int::define-lap-function %%partial-save-return-thunk (())
   (:gc :frame :interrupt t)
@@ -183,7 +198,7 @@
 
 (defun stack-space-required-for-force-call-on-thread (thread)
   (declare (ignore thread))
-  (+ 16 ; Return address and more alignment
+  (+ 40 ; Partial wrapper (32 bytes) and up to 8 bytes of alignment
      (* +thread-mv-slots-size+ 8) ; Saved MV area.
      512 ; FPU state
      (* 20 8))) ; GPRs
@@ -214,28 +229,24 @@
       (setf (sys.int::memref-unsigned-byte-64 sp) (sys.int::%object-ref-unsigned-byte-64
                                                    #'%%partial-save-return-thunk
                                                    sys.int::+function-entry-point+))
-      (setf (thread-state-rsp thread) sp
-            (thread-state-rbp thread) (+ sp (* 15 8))
-            (thread-full-save-p thread) nil))))
+      ;; Wrap the return thunk in the same partial frame as a wired call.
+      (let ((fp (+ sp (* 15 8))))
+        (setf (sys.int::memref-unsigned-byte-64 (decf sp 8)) fp)
+        (setf (sys.int::memref-unsigned-byte-64 (decf sp 8)) 0) ; padding
+        (setf (sys.int::memref-t (decf sp 8)) 0) ; R15 restored by the interrupt thunk
+        (setf (thread-state-rsp thread) sp
+              (thread-state-rbp thread) fp
+              (thread-full-save-p thread) nil)))))
 
 (defun force-call-on-thread (thread function &optional (argument nil argumentp))
   (convert-thread-to-partial-save thread)
+  (convert-thread-to-full-save thread)
   (setf (thread-state-rip thread) (sys.int::%object-ref-unsigned-byte-64
                                    function
                                    sys.int::+function-entry-point+)
         (thread-state-rcx-value thread) (if argumentp 1 0)
         (thread-state-rbx-value thread) function
-        (thread-state-r8-value thread) argument
-        (thread-state-r9-value thread) nil
-        (thread-state-r10-value thread) nil
-        (thread-state-r11-value thread) nil
-        (thread-state-r12-value thread) nil
-        (thread-state-r13-value thread) nil
-        (thread-state-r14-value thread) nil
-        (thread-state-cs thread) #x08
-        (thread-state-ss thread) #x00
-        (thread-state-rflags thread) #x202
-        (thread-full-save-p thread) t))
+        (thread-state-r8-value thread) argument))
 
 (defun stop-thread-for-single-step (interrupt-frame)
   (let ((self (current-thread)))
