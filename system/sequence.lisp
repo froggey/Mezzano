@@ -281,32 +281,40 @@
       (check-type end (integer 0))
       (unless (<= 0 start end len)
         (error "Invalid bounding index designators ~S and ~S for ~S." start end sequence))
-      (let ((middle (etypecase sequence
-                      (list (subseq sequence start end))
-                      (vector (loop for i from start below end collect (aref sequence i)))))
-            (kept nil))
-        ;; Compare only elements inside the bounds.
-        (do ((rest middle (cdr rest)))
-            ((null rest))
-          (let* ((item (car rest))
-                 (item-key (funcall key item)))
-            (unless (loop for other in (if from-end kept (cdr rest))
-                          thereis (funcall test item-key (funcall key other)))
-              (push item kept))))
-        (setf kept (nreverse kept))
-        (etypecase sequence
-          (list (nconc (subseq sequence 0 start)
-                       kept
-                       (subseq sequence end)))
-          (vector
-           (let* ((kept-len (length kept))
-                  (result (make-array (+ start kept-len (- len end))
-                                      :element-type (array-element-type sequence))))
-             (replace result sequence :end1 start :end2 start)
-             (loop for item in kept
-                   for out from start
-                   do (setf (aref result out) item))
-             (replace result sequence :start1 (+ start kept-len) :start2 end))))))))
+      (etypecase sequence
+        (list
+         (let ((middle (subseq sequence start end))
+               (kept nil))
+           (do ((rest middle (cdr rest)))
+               ((null rest))
+             (let* ((item (car rest))
+                    (item-key (funcall key item)))
+               (unless (loop for other in (if from-end kept (cdr rest))
+                             thereis (funcall test item-key (funcall key other)))
+                 (push item kept))))
+           (nconc (subseq sequence 0 start)
+                  (nreverse kept)
+                  (subseq sequence end))))
+        (vector
+         (let ((result (make-array len :element-type (array-element-type sequence) :fill-pointer 0)))
+           (dotimes (i start)
+             (vector-push (aref sequence i) result))
+           (if from-end
+               (loop for i from start below end
+                     for item = (aref sequence i)
+                     for item-key = (funcall key item)
+                     unless (loop for j from start below (length result)
+                                  thereis (funcall test item-key (funcall key (aref result j))))
+                       do (vector-push item result))
+               (loop for i from start below end
+                     for item = (aref sequence i)
+                     for item-key = (funcall key item)
+                     unless (loop for j from (1+ i) below end
+                                  thereis (funcall test item-key (funcall key (aref sequence j))))
+                       do (vector-push item result)))
+           (loop for i from end below len
+                 do (vector-push (aref sequence i) result))
+           (subseq result 0)))))))
 
 (defun delete-duplicates (sequence &key from-end test test-not (start 0) end key)
   (remove-duplicates sequence
@@ -1092,16 +1100,23 @@
     (setf key (or key #'identity))
     (setf end1 (or end1 (length sequence-1)))
     (setf end2 (or end2 (length sequence-2)))
-    (dotimes (position (min (- end1 start1)
-                            (- end2 start2))
-              (when (not (eql (- end1 start1) (- end2 start2)))
-                (if from-end (- end1 position) (+ start1 position))))
-      (let ((index1 (if from-end (- end1 position 1) (+ start1 position)))
-            (index2 (if from-end (- end2 position 1) (+ start2 position))))
-        (when (not (funcall test
-                            (funcall key (elt sequence-1 index1))
-                            (funcall key (elt sequence-2 index2))))
-          (return (if from-end (1+ index1) index1)))))))
+    (let ((len1 (- end1 start1))
+          (len2 (- end2 start2)))
+      (if from-end
+          (dotimes (position (min len1 len2)
+                    (when (not (eql len1 len2))
+                      (- end1 position)))
+            (when (not (funcall test
+                                (funcall key (elt sequence-1 (- end1 position 1)))
+                                (funcall key (elt sequence-2 (- end2 position 1)))))
+              (return (- end1 position))))
+          (dotimes (position (min len1 len2)
+                    (when (not (eql len1 len2))
+                      (+ start1 position)))
+            (when (not (funcall test
+                                (funcall key (elt sequence-1 (+ start1 position)))
+                                (funcall key (elt sequence-2 (+ start2 position)))))
+              (return (+ start1 position))))))))
 
 
 ;;;; MERGE, from SBCL.
