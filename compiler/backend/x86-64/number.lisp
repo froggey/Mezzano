@@ -1005,12 +1005,16 @@
                                          :destination result)))))))
         (t
          (let* ((integer-unboxed (make-instance 'ir:virtual-register :kind :integer))
+                (count-unboxed (make-instance 'ir:virtual-register :kind :integer))
                 (result-unboxed (make-instance 'ir:virtual-register :kind :integer)))
            (emit (make-instance 'ir:unbox-unsigned-byte-64-instruction
                                 :source integer
                                 :destination integer-unboxed))
            (emit (make-instance 'ir:unbox-unsigned-byte-64-instruction
                                 :source count
+                                :destination count-unboxed))
+           (emit (make-instance 'ir:move-instruction
+                                :source count-unboxed
                                 :destination :rcx))
            (emit (make-instance 'x86-fake-three-operand-instruction
                                 :opcode 'lap:shl64
@@ -1277,14 +1281,18 @@
                                 :lhs integer-unboxed
                                 :rhs (fetch-constant-value count))))
           (t
-           (emit (make-instance 'ir:unbox-fixnum-instruction
-                                :source count
-                                :destination :rcx))
+           (let ((count-unboxed (make-instance 'ir:virtual-register :kind :integer)))
+             (emit (make-instance 'ir:unbox-fixnum-instruction
+                                  :source count
+                                  :destination count-unboxed))
+             (emit (make-instance 'ir:move-instruction
+                                  :source count-unboxed
+                                  :destination :rcx))
              (emit (make-instance 'x86-fake-three-operand-instruction
                                   :opcode 'lap:sar64
                                   :result result-unboxed
                                   :lhs integer-unboxed
-                                  :rhs :rcx))))
+                                  :rhs :rcx)))))
     (emit (make-instance 'ir:box-signed-byte-64-instruction
                          :source result-unboxed
                          :destination result))))
