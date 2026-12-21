@@ -981,7 +981,6 @@
                   :key key
                   :start start
                   :end end
-                  :count count
                   :from-end from-end
                   :count count))
 
