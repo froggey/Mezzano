@@ -684,12 +684,15 @@ TLB shootdown must be protected by the VM lock."
   ;; CPU vector has been configured for us, just load the required bits.
   (load-cpu-bits (local-cpu))
   (lapic-setup)
-  ;; Signal that this CPU has booted successfully.
-  (let ((old (sys.int::cas (x86-64-cpu-state (local-cpu)) :offline :online)))
+  ;; Signal that this CPU has booted and wait for the BSP to account for it
+  ;; in *N-UP-CPUS* before marking it :ONLINE and enabling interrupts.
+  (let ((old (sys.int::cas (x86-64-cpu-state (local-cpu)) :offline :booting)))
     (when (not (eql old :offline))
       ;; The system decided that this CPU failed to come up for some reason.
       (loop
          (sys.int::%hlt))))
+  (loop until (eql (x86-64-cpu-state (local-cpu)) :online)
+        do (sys.int::cpu-relax))
   ;; Perform the initial thread switch to the idle thread.
   (let ((idle-thread (local-cpu-idle-thread)))
     (setf (sys.int::msr +msr-ia32-gs-base+) (sys.int::lisp-object-address idle-thread))
@@ -1018,15 +1021,16 @@ This is a one-shot timer and must be reset after firing."
   ;; Wait for the CPU to come up.
   (let ((start-time (get-internal-run-time)))
     (loop
-       (when (eql (x86-64-cpu-state cpu) :online)
+       (when (eql (x86-64-cpu-state cpu) :booting)
          (return))
        (when (> (- (get-internal-run-time) start-time)
                 (* 5 internal-time-units-per-second))
          (sys.int::cas (x86-64-cpu-state cpu) :offline :timed-out)
          (return))))
   (case (x86-64-cpu-state cpu)
-    (:online
+    (:booting
      (incf *n-up-cpus*)
+     (setf (x86-64-cpu-state cpu) :online)
      (debug-print-line "CPU " cpu "/" (x86-64-cpu-apic-id cpu) " booted"))
     (t
      (debug-print-line "CPU " cpu "/" (x86-64-cpu-apic-id cpu) " timed out"))))
