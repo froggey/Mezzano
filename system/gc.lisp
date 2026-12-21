@@ -189,10 +189,6 @@ This is required to make the GC interrupt safe."
            (when (not (eq ,orig ,(car stores)))
              ,setter)))))
 
-(defun scavenge-many (address n cycle-kind)
-  (dotimes (i n)
-    (scavengef (memref-t address i) cycle-kind)))
-
 ;;; This only scavenges the stack/registers. Scavenging the actual
 ;;; thread object is done by scan-thread.
 (defun scavenge-current-thread ()
@@ -209,10 +205,16 @@ This is required to make the GC interrupt safe."
 
 (declaim (inline object-base-address))
 (defun object-base-address (object)
-  (logand (lisp-object-address object) (lognot #xF)))
+  (declare (optimize (speed 3) (safety 0)))
+  (mezzano.runtime::%fixnum-logand (the fixnum (lisp-object-address object))
+                                   (lognot #xF)))
 
+(declaim (maybe-inline scavenge-object))
 (defun scavenge-object (object cycle-kind)
   "Scavenge one object, returning an updated pointer."
+  ;; Keep the instance-header recursion out of inlined callers.
+  (declare (notinline scavenge-object)
+           (optimize (speed 3) (safety 0)))
   (when (immediatep object)
     ;; Don't care about immediate objects, return them unchanged.
     (return-from scavenge-object object))
@@ -223,44 +225,61 @@ This is required to make the GC interrupt safe."
     ;; and don't need to move.
     (scavenge-object (mezzano.runtime::%unpack-instance-header object) cycle-kind)
     (return-from scavenge-object object))
-  (let ((address (object-base-address object)))
-    (ecase (ldb (byte +address-tag-size+ +address-tag-shift+) address)
+  (let* ((address (object-base-address object))
+         (tag (mezzano.runtime::%fixnum-logand
+               (mezzano.runtime::%fixnum-right-shift address +address-tag-shift+)
+               #.(1- (ash 1 +address-tag-size+)))))
+    (ecase tag
       ((#.+address-tag-general+
         #.+address-tag-cons+)
        (ecase cycle-kind
          (:major
-          (cond ((logtest address +address-old-generation+)
-                 (cond ((eql (logand address +address-semispace+) *old-gen-newspace-bit*)
-                        ;; Object in old gen's newspace.
-                        object)
-                       (t
-                        ;; Object in old gen's oldspace, transport it.
-                        (transport-object object cycle-kind))))
+          (cond ((not (eq (mezzano.runtime::%fixnum-logand address +address-old-generation+) 0))
+                 (if (eq (mezzano.runtime::%fixnum-logand address +address-semispace+)
+                         *old-gen-newspace-bit*)
+                     ;; Object in old gen's newspace.
+                     object
+                     ;; Object in old gen's oldspace, transport it.
+                     (transport-object object cycle-kind)))
                 (t
-                 (cond ((eql (logand address +address-semispace+) *young-gen-newspace-bit*)
-                        ;; Object in young gen's newspace.
-                        object)
-                       (t
-                        ;; Object in young gen's oldspace, transport it.
-                        (transport-object object cycle-kind))))))
+                 (if (eq (mezzano.runtime::%fixnum-logand address +address-semispace+)
+                         *young-gen-newspace-bit*)
+                     ;; Object in young gen's newspace.
+                     object
+                     ;; Object in young gen's oldspace, transport it.
+                     (transport-object object cycle-kind)))))
          (:minor
-          (cond ((logtest address +address-old-generation+)
+          (cond ((not (eq (mezzano.runtime::%fixnum-logand address +address-old-generation+) 0))
                  ;; Object in the old generation.
                  object)
                 (t
-                 (cond ((eql (logand address +address-semispace+) *young-gen-newspace-bit*)
-                        ;; Object in young gen's newspace.
-                        object)
-                       (t
-                        ;; Object in young gen's oldspace, transport it.
-                        (transport-object object cycle-kind))))))))
+                 (if (eq (mezzano.runtime::%fixnum-logand address +address-semispace+)
+                         *young-gen-newspace-bit*)
+                     ;; Object in young gen's newspace.
+                     object
+                     ;; Object in young gen's oldspace, transport it.
+                     (transport-object object cycle-kind)))))))
       (#.+address-tag-pinned+
-       (when (eql cycle-kind :major)
+       (when (eq cycle-kind :major)
          (mark-pinned-object object))
        object)
       (#.+address-tag-stack+
        ;; Don't scavenge DX objects, handled by scavenge-regular-stack-frame.
        object))))
+
+(defun scavenge-many (address n cycle-kind)
+  ;; Heap/stack addresses and word counts fit in fixnums on both targets.
+  (declare (type fixnum address n)
+           (inline scavenge-object)
+           (optimize (speed 3) (safety 0)))
+  (dotimes (i n)
+    (declare (type fixnum i))
+    (let ((original (memref-t address i)))
+      ;; NIL is pinned and scavenged explicitly as a major root.
+      (unless (or (null original) (immediatep original))
+        (let ((updated (scavenge-object original cycle-kind)))
+          (unless (eq original updated)
+            (setf (memref-t address i) updated)))))))
 
 (defun scan-error (object)
   (mezzano.supervisor:panic "Unscannable object " object))
@@ -1182,22 +1201,31 @@ a pointer to the new object. Leaves a forwarding pointer in place."
 
 (defun allocate-for-transport (object address length)
   "Allocate memory in the appropriate area for this object."
-  (cond ((consp object)
-         ;; Object staying in or moving to old generation.
-         (prog1
-             (logior (ash +address-tag-cons+ +address-tag-shift+)
-                     +address-old-generation+
-                     *cons-area-old-gen-bump*
-                     *old-gen-newspace-bit*)
-           (incf *cons-area-old-gen-bump* (* length 8))))
-        (t
-         ;; Object staying in or moving to old generation.
-         (prog1
-             (logior (ash +address-tag-general+ +address-tag-shift+)
-                     +address-old-generation+
-                     *general-area-old-gen-bump*
-                     *old-gen-newspace-bit*)
-           (incf *general-area-old-gen-bump* (* length 8))))))
+  (declare (ignore address)
+           (type fixnum length)
+           (optimize (speed 3) (safety 0)))
+  (let ((newspace (the fixnum *old-gen-newspace-bit*))
+        (bytes (the fixnum (ash length 3))))
+    (cond ((consp object)
+           ;; Object staying in or moving to old generation.
+           (let ((bump (the fixnum *cons-area-old-gen-bump*)))
+             (setf *cons-area-old-gen-bump* (mezzano.compiler::%fast-fixnum-+ bump bytes))
+             (mezzano.runtime::%fixnum-logior
+              (mezzano.runtime::%fixnum-logior
+               #.(logior (ash +address-tag-cons+ +address-tag-shift+)
+                         +address-old-generation+)
+               bump)
+              newspace)))
+          (t
+           ;; Object staying in or moving to old generation.
+           (let ((bump (the fixnum *general-area-old-gen-bump*)))
+             (setf *general-area-old-gen-bump* (mezzano.compiler::%fast-fixnum-+ bump bytes))
+             (mezzano.runtime::%fixnum-logior
+              (mezzano.runtime::%fixnum-logior
+               #.(logior (ash +address-tag-general+ +address-tag-shift+)
+                         +address-old-generation+)
+               bump)
+              newspace))))))
 
 (defun transport-meter-update (start-time length address)
   (let ((cycles (- (tsc) start-time))
@@ -1209,21 +1237,25 @@ a pointer to the new object. Leaves a forwarding pointer in place."
     (incf (svref *gc-transport-cycles* bin) cycles)))
 
 (defun transport-object-start-update (object new-address length)
+  (declare (type fixnum new-address length)
+           (optimize (speed 3) (safety 0)))
   ;; Conses are exempt as the cons area has a uniform layout.
   (when (not (consp object))
     (loop
-       for card from (align-up new-address +card-size+) below (+ new-address (* length 8)) by +card-size+
-       for delta = (- new-address card)
+       for card of-type fixnum from (align-up new-address +card-size+) below (+ new-address (* length 8)) by +card-size+
+       for delta of-type fixnum = (- new-address card)
        do (setf (card-table-offset card)
                 (if (<= delta (- (* (1- (ash 1 (byte-size +card-table-entry-offset+))) 16)))
                     nil
                     delta)))))
 
 (defun really-transport-object (object cycle-kind)
+  (declare (optimize (speed 3) (safety 0)))
   (let* ((address (object-base-address object))
          (start-time (when *gc-enable-transport-metering* (tsc)))
-         (length (object-size object))
-         (new-address nil))
+         (length (the fixnum (object-size object)))
+         (new-address 0))
+    (declare (type fixnum address length new-address))
     ;; Update meters.
     (incf *objects-copied*)
     (incf *words-copied* length)
