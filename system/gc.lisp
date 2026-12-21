@@ -2076,8 +2076,8 @@ Additionally update the card table offset fields and clear the mark bits."
     (allocate-mark-bit-region *wired-function-area-limit* *function-area-base*)
     (allocate-mark-bit-region *function-area-base* *function-area-limit*)
     (gc-log "Scav roots")
-    ;; Scavenge NIL to start things off.
-    (scavenge-object 'nil :major)
+    ;; Mark NIL to start things off (SCAVENGE-OBJECT skips NIL).
+    (mark-pinned-object 'nil)
     ;; And various important other roots.
     (scavenge-object (%unbound-value) :major)
     (scavenge-object (%symbol-binding-cache-sentinel) :major)
