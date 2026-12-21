@@ -168,15 +168,17 @@
     ((host-address-width 36 :ub8)
      (flags              37 :ub8)))
 
+(defconstant +acpi-dmar-flag-intr-remap+     #x01)
 (defconstant +acpi-dmar-flag-x2apic-opt-out+ #x02)
 
 (defun acpi-x2apic-opt-out-p ()
   "Return true if the ACPI DMAR table sets X2APIC_OPT_OUT."
-  (let ((dmar (acpi-get-table 'acpi-dmar-table-p)))
-    (and dmar
-         (acpi-dmar-table-flags dmar)
-         (logtest (acpi-dmar-table-flags dmar)
-                  +acpi-dmar-flag-x2apic-opt-out+))))
+  (let* ((dmar (acpi-get-table 'acpi-dmar-table-p))
+         (flags (and dmar (acpi-dmar-table-flags dmar))))
+    (and flags
+         ;; X2APIC_OPT_OUT is only valid when INTR_REMAP is set.
+         (logtest flags +acpi-dmar-flag-intr-remap+)
+         (logtest flags +acpi-dmar-flag-x2apic-opt-out+))))
 
 (defun acpi-8042-present ()
   "Return t if an 8042 PS/2 controller is present according to ACPI tables."
