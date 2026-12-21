@@ -795,12 +795,12 @@
     (emit (make-instance 'ir:move-instruction
                          :source :rax
                          :destination quot-unboxed))
-    (emit (make-instance 'ir:box-unsigned-byte-64-instruction
-                         :source quot-unboxed
-                         :destination quot))
     (emit (make-instance 'ir:move-instruction
                          :source :rdx
                          :destination rem-unboxed))
+    (emit (make-instance 'ir:box-unsigned-byte-64-instruction
+                         :source quot-unboxed
+                         :destination quot))
     (emit (make-instance 'ir:box-unsigned-byte-64-instruction
                          :source rem-unboxed
                          :destination rem))))
@@ -1159,12 +1159,12 @@
     (emit (make-instance 'ir:move-instruction
                          :source :rax
                          :destination quot-unboxed))
-    (emit (make-instance 'ir:box-signed-byte-64-instruction
-                         :source quot-unboxed
-                         :destination quot))
     (emit (make-instance 'ir:move-instruction
                          :source :rdx
                          :destination rem-unboxed))
+    (emit (make-instance 'ir:box-signed-byte-64-instruction
+                         :source quot-unboxed
+                         :destination quot))
     (emit (make-instance 'ir:box-signed-byte-64-instruction
                          :source rem-unboxed
                          :destination rem))))
