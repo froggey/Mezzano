@@ -303,7 +303,6 @@ If clear, the fault occured in supervisor mode.")
             (setf (sys.int::io-port/8 #xA1) (ldb (byte 8 8) *i8259-shadow-mask*)))))))
 
 (defun initialize-i8259 ()
-  ;; TODO: do the APIC & IO-APIC as well.
   (when (not (boundp '*i8259-irqs*))
     (setf *i8259-irqs* (sys.int::make-simple-vector 16 :wired)
           ;; fixme: do at cold-gen time.
@@ -332,25 +331,39 @@ If clear, the fault occured in supervisor mode.")
   ;; Unmask the cascade IRQ, required for the 2nd chip to function.
   (i8259-unmask-irq 2))
 
+(sys.int::defglobal *io-apic-active-p* nil)
+
 (defun platform-irq (number)
-  (cond ((<= 0 number 15)
-         (svref *i8259-irqs* number))
-        (t nil)))
+  (cond (*io-apic-active-p*
+         (when (<= 0 number)
+           (let ((gsi (if (< number 16)
+                          (svref *isa-irq-to-gsi* number)
+                          number)))
+             (when (< gsi (sys.int::simple-vector-length *io-apic-irqs*))
+               (svref *io-apic-irqs* gsi)))))
+        ((<= 0 number 15)
+         (svref *i8259-irqs* number))))
 
 (defun all-platform-irqs ()
-  (loop
-     for i below (sys.int::%object-header-data *i8259-irqs*)
-     for irq = (svref *i8259-irqs* i)
-     collect irq))
+  (loop with vector = (if *io-apic-active-p* *io-apic-irqs* *i8259-irqs*)
+        for i below (sys.int::simple-vector-length vector)
+        for irq = (svref vector i)
+        when irq collect irq))
 
 (defun map-platform-irqs (fn)
-  (loop
-     for i below (sys.int::%object-header-data *i8259-irqs*)
-     for irq = (svref *i8259-irqs* i)
-     do (funcall fn irq)))
+  (loop with vector = (if *io-apic-active-p* *io-apic-irqs* *i8259-irqs*)
+        for i below (sys.int::simple-vector-length vector)
+        for irq = (svref vector i)
+        when irq do (funcall fn irq)))
 
 (defun platform-mask-irq (vector)
-  (i8259-mask-irq vector))
+  (cond (*io-apic-active-p*
+         (io-apic-mask-irq vector))
+        (t
+         (i8259-mask-irq vector))))
 
 (defun platform-unmask-irq (vector)
-  (i8259-unmask-irq vector))
+  (cond (*io-apic-active-p*
+         (io-apic-unmask-irq vector))
+        (t
+         (i8259-unmask-irq vector))))
