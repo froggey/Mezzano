@@ -20,6 +20,7 @@
 (defconstant +gicd-sgir+ #xF00)
 (defconstant +gicd-cpendsgir+ #xF10)
 (defconstant +gicd-spendsgir+ #xF20)
+(defconstant +gic-sgi-all-but-self+ (ash 1 24))
 
 ;;; CPU interface registers.
 (defconstant +gicc-ctlr+ #x0000)
@@ -98,18 +99,21 @@
       (setf (svref *gic-irqs* i) (make-irq :platform-number i))))
   ;; Enable the distributor.
   (setf (gic-dist-reg +gicd-ctlr+) 1)
-  (configure-gic-cpu)
-  ;; Unmask our various IPIs
-  (gic-unmask-interrupt +panic-sgi-id+)
-  (gic-unmask-interrupt +wakeup-sgi-id+)
-  (gic-unmask-interrupt +quiesce-sgi-id+)
-  (gic-unmask-interrupt +magic-button-sgi-id+))
+  (configure-gic-cpu))
 
 (defun configure-gic-cpu ()
   ;; Enable the local CPU.
   (setf (gic-cpui-reg +gicc-ctlr+) 1)
   ;; Allow all priority levels.
-  (setf (gic-cpui-reg +gicc-pmr+) #xFF))
+  (setf (gic-cpui-reg +gicc-pmr+) #xFF)
+  ;; SGI enable registers are banked; each CPU must unmask its own IPIs.
+  (gic-unmask-interrupt +panic-sgi-id+)
+  (gic-unmask-interrupt +wakeup-sgi-id+)
+  (gic-unmask-interrupt +quiesce-sgi-id+)
+  (gic-unmask-interrupt +magic-button-sgi-id+))
+
+(defun gic-cpu-target-mask ()
+  (ldb (byte 8 0) (gic-dist-reg +gicd-itargetsr0+)))
 
 (defun gic-mask-interrupt (vector)
   (ensure (<= 0 vector 1019))
@@ -178,6 +182,13 @@
   (when (boundp '*gic-distributor-base*)
     (%dsb.ishst)
     (setf (gic-dist-reg +gicd-sgir+)
-          (logior (ash 1 24) ; all-but-self
-                  vector)))
+          (logior +gic-sgi-all-but-self+ vector)))
+  nil)
+
+(defun send-ipi (target-mask vector)
+  (ensure (<= 0 vector 15))
+  (ensure (<= 1 target-mask #xFF))
+  (%dsb.ishst)
+  (setf (gic-dist-reg +gicd-sgir+)
+        (logior (ash (ldb (byte 8 0) target-mask) 16) vector))
   nil)
