@@ -134,7 +134,7 @@
 (defun (setf local-cpu-page-fault-hook) (value)
   (setf (arm64-cpu-page-fault-hook (local-cpu)) value))
 
-(defun %page-fault-handler (interrupt-frame fault-addr reason)
+(defun %page-fault-handler (interrupt-frame fault-addr reason writep)
   (let ((hook (local-cpu-page-fault-hook)))
     (when hook
       ;; FIXME: This doesn't work when the hook was bound in SP_EL0,
@@ -154,14 +154,14 @@
          ;; Might not return.
          (wait-for-page-via-interrupt interrupt-frame
                                       fault-addr
-                                      (eql reason :write-to-ro)
+                                      writep
                                       nil))))
 
 (defun %instruction-abort-handler (interrupt-frame fault-addr esr)
   (let ((status (ldb (byte 5 0) esr)))
     (case status
       ((#x04 #x05 #x06 #x07) ;; Translation fault (page not mapped).
-       (%page-fault-handler interrupt-frame fault-addr :not-present))
+       (%page-fault-handler interrupt-frame fault-addr :not-present nil))
       (t
        (unhandled-interrupt interrupt-frame "instruction-abort")))))
 
@@ -169,7 +169,7 @@
   (let ((status (ldb (byte 5 0) esr)))
     (case status
       ((#x04 #x05 #x06 #x07) ;; Translation fault (page not mapped).
-       (%page-fault-handler interrupt-frame fault-addr :not-present))
+       (%page-fault-handler interrupt-frame fault-addr :not-present (logtest esr #x40)))
       ((#x0C #x0D #x0E #x0F) ;; Permission fault.
        (let* ((pte (get-pte-for-address fault-addr nil))
               (current (and pte (page-table-entry pte))))
@@ -192,7 +192,7 @@
                   (ext:cas (page-table-entry pte) current new))
                 (flush-tlb-single fault-addr))
                ((logtest esr #x40)
-                (%page-fault-handler interrupt-frame fault-addr :write-to-ro))
+                (%page-fault-handler interrupt-frame fault-addr :write-to-ro t))
                (t
                 (unhandled-interrupt interrupt-frame "data-abort")))))
       (t
