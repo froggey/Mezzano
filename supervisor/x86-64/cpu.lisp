@@ -235,6 +235,9 @@ The bootloader is loaded to #x7C00, so #x7000 should be safe.")
                        (not (eql cpu (local-cpu)))))
           (send-ipi (x86-64-cpu-apic-id cpu) type vector))))))
 
+(defun send-wakeup-ipi-to-cpu (cpu)
+  (send-ipi (x86-64-cpu-apic-id cpu) +ipi-type-fixed+ +wakeup-ipi-vector+))
+
 (defun broadcast-wakeup-ipi ()
   (broadcast-ipi +ipi-type-fixed+ +wakeup-ipi-vector+))
 
@@ -284,6 +287,7 @@ Protected by the world stop lock."
       (save-interrupted-state current interrupt-frame)
       ;; Partially switch to the idle thread.
       (setf (thread-state idle) :active)
+      (setf (cpu-idle-p (local-cpu)) t)
       (setf (sys.int::msr +msr-ia32-gs-base+) (sys.int::lisp-object-address idle)))
     ;; Have now reached a quiescent state.
     (sys.int::atomic-decf *non-quiescent-cpus-remaining*)
@@ -531,9 +535,8 @@ TLB shootdown must be protected by the VM lock."
 
 (defun initialize-boot-cpu ()
   "Generate GDT, IDT and TSS for the boot CPU."
-  (when (not (boundp '*cpus*))
-    ;; For panics early in the first boot.
-    (setf *cpus* '()))
+  (setf *cpus* '()
+        *n-up-cpus* 1)
   (setf (sys.int::atomic *debug-magic-button-hold-variable*) nil)
   (setf (sys.int::atomic *tlb-shootdown-in-progress*) nil)
   (populate-cpu-info *bsp-cpu*
@@ -543,6 +546,7 @@ TLB shootdown must be protected by the VM lock."
                      (+ (car sys.int::*page-fault-stack*) (cdr sys.int::*page-fault-stack*))
                      sys.int::*bsp-idle-thread*)
   (setf (x86-64-cpu-state *bsp-cpu*) :online)
+  (setf (cpu-idle-p *bsp-cpu*) nil)
   ;; Load various bits.
   (setf (sys.int::msr +msr-ia32-fs-base+)
         (sys.int::lisp-object-address *bsp-cpu*))
@@ -1001,9 +1005,7 @@ This is a one-shot timer and must be reset after firing."
   (setf (x86-64-cpu-page-fault-hook *bsp-cpu*) nil)
   (setf (x86-64-cpu-apic-id *bsp-cpu*) (read-local-apic-id))
   (debug-print-line "BSP has LAPIC ID " (x86-64-cpu-apic-id *bsp-cpu*))
-  (setf *cpus* '())
   (push-wired *bsp-cpu* *cpus*)
-  (setf *n-up-cpus* 1)
   (hook-user-interrupt +lapic-vector-svr+ 'lapic-svr-handler)
   (hook-user-interrupt +lapic-vector-err+ 'lapic-error-handler)
   (hook-user-interrupt +lapic-vector-timer+ 'lapic-timer-handler)

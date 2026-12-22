@@ -18,11 +18,14 @@
   idle-thread
   wired-stack
   (sp-el1 0)
-  page-fault-hook)
+  page-fault-hook
+  (gic-target-mask 0 :type (unsigned-byte 8)))
 
 (defun initialize-boot-cpu ()
   (setf (arm64-cpu-self *bsp-cpu*) *bsp-cpu*)
   (setf (arm64-cpu-state *bsp-cpu*) :online)
+  (setf (cpu-idle-p *bsp-cpu*) nil)
+  (setf (arm64-cpu-gic-target-mask *bsp-cpu*) 0)
   (setf (arm64-cpu-idle-thread *bsp-cpu*)
         sys.int::*bsp-idle-thread*)
   (setf (arm64-cpu-wired-stack *bsp-cpu*) *bsp-wired-stack*)
@@ -226,6 +229,9 @@
   (declare (ignore interrupt-frame))
   (loop (%arch-panic-stop)))
 
+(defun send-wakeup-ipi-to-cpu (cpu)
+  (send-ipi (arm64-cpu-gic-target-mask cpu) +wakeup-sgi-id+))
+
 (defun broadcast-wakeup-ipi ()
   (broadcast-ipi +wakeup-sgi-id+))
 
@@ -259,7 +265,8 @@ Protected by the world stop lock."
       (save-fpu-state current)
       (save-interrupted-state current interrupt-frame)
       ;; Partially switch to the idle thread.
-      (setf (thread-state idle) :active))
+      (setf (thread-state idle) :active)
+      (setf (cpu-idle-p (local-cpu)) t))
     ;; Have now reached a quiescent state.
     (sys.int::atomic-decf *non-quiescent-cpus-remaining*)
     (when was-active
