@@ -126,7 +126,7 @@
                   (panic "No PTE for CoW address?" fault-addr)))
          (block-info (or (block-info-for-virtual-address fault-addr)
                          (panic "No block info for CoW address?" fault-addr)))
-         (old-frame (ash (pte-physical-address (sys.int::memref-unsigned-byte-64 pte 0)) -12)))
+         (old-frame (ash (pte-physical-address (page-table-entry pte 0)) -12)))
     (ensure (page-copy-on-write-p pte)
             "Copying non-CoW page?")
     (%fast-page-copy (convert-to-pmap-address (ash new-frame 12))
@@ -138,11 +138,10 @@
     (append-to-page-replacement-list new-frame)
     ;; Point the PTE at the new page, disable copy on write and reenable write access.
     (begin-tlb-shootdown)
-    (setf (sys.int::memref-unsigned-byte-64 pte 0)
+    (setf (page-table-entry pte 0)
           (make-pte new-frame
                     :writable (and (block-info-writable-p block-info)
                                    (not (block-info-track-dirty-p block-info)))))
-    (flush-tlb-single fault-addr)
     (tlb-shootdown-single fault-addr)
     (finish-tlb-shootdown)
     #+(or)(debug-print-line "Copied page " fault-addr)))
@@ -167,45 +166,40 @@ Returns 4 values:
   BLOCK-ID - ID of the block to write to. This will always be a valid block, not a deferred block.
   ADDRESS - Virtual address of the page to write back."
   (with-rw-lock-write (*vm-lock*)
-    (begin-tlb-shootdown)
-    (multiple-value-bind (frame freep block-id address)
-        (pop-pending-snapshot-page-1)
-      (tlb-shootdown-single address)
-      (finish-tlb-shootdown)
-      (values frame freep block-id address))))
-
-(defun pop-pending-snapshot-page-1 ()
-  (without-interrupts
-    (let* ((frame *snapshot-pending-writeback-pages*)
-           (address (physical-page-virtual-address frame))
-           (block-id (physical-page-frame-block-id frame)))
-      ;; Remove frame from list.
-      (setf *snapshot-pending-writeback-pages* (physical-page-frame-next frame))
-      (when *snapshot-pending-writeback-pages*
-        (setf (physical-page-frame-prev *snapshot-pending-writeback-pages*) nil))
-      (decf *snapshot-pending-writeback-pages-count*)
-      (case (physical-page-frame-type frame)
+    (multiple-value-bind (frame type block-id address)
+        (without-interrupts
+          (let* ((frame *snapshot-pending-writeback-pages*)
+                 (address (physical-page-virtual-address frame))
+                 (block-id (physical-page-frame-block-id frame))
+                 (type (physical-page-frame-type frame)))
+            ;; Remove frame from list.
+            (setf *snapshot-pending-writeback-pages* (physical-page-frame-next frame))
+            (when *snapshot-pending-writeback-pages*
+              (setf (physical-page-frame-prev *snapshot-pending-writeback-pages*) nil))
+            (decf *snapshot-pending-writeback-pages-count*)
+            (values frame type block-id address)))
+      (case type
         (:active-writeback
-         ;; Page is mapped in memory.
-         ;; Copy to the bounce buffer.
+         ;; Page is mapped read-only CoW under *VM-LOCK*; copy before restoring write access.
          (%fast-page-copy (convert-to-pmap-address (ash *snapshot-bounce-buffer-page* 12))
                           (convert-to-pmap-address (ash frame 12)))
-         ;; Allow access to the page again.
+         (begin-tlb-shootdown)
          (let* ((pte (or (get-pte-for-address address nil)
                          (panic "No PTE for CoW address?")))
-                (frame (ash (pte-physical-address (sys.int::memref-unsigned-byte-64 pte 0)) -12))
+                (pte-frame (ash (pte-physical-address (page-table-entry pte 0)) -12))
                 ;; The block map should only be consulted for active pages.
                 ;; Other kinds of pages indicate that the virtual memory was modified
                 ;; and the page may no longer exist in the most recent block map.
                 (block-info (or (block-info-for-virtual-address address)
                                 (panic "No block info for CoW address?" address))))
            ;; Update PTE bits. Clear CoW bit, make writable.
-           (setf (sys.int::memref-unsigned-byte-64 pte 0)
-                 (make-pte frame
+           (setf (page-table-entry pte 0)
+                 (make-pte pte-frame
                            :writable (and (block-info-writable-p block-info)
                                           (not (block-info-track-dirty-p block-info)))
-                           :dirty (page-dirty-p pte)))
-           (flush-tlb-single address))
+                           :dirty (page-dirty-p pte))))
+         (tlb-shootdown-single address)
+         (finish-tlb-shootdown)
          ;; Return page to normal use.
          (setf (physical-page-frame-type frame) :active)
          (append-to-page-replacement-list frame)
@@ -233,7 +227,7 @@ Returns 4 values:
                  block-id
                  address))
         (t (panic "Frame " frame " for address " address " has non-writeback type "
-                  (physical-page-frame-type frame)))))))
+                  type))))))
 
 (defun snapshot-write-back-pages ()
   ;; Write dirty/copied pages back.
