@@ -110,7 +110,8 @@
   (gic-unmask-interrupt +panic-sgi-id+)
   (gic-unmask-interrupt +wakeup-sgi-id+)
   (gic-unmask-interrupt +quiesce-sgi-id+)
-  (gic-unmask-interrupt +magic-button-sgi-id+))
+  (gic-unmask-interrupt +magic-button-sgi-id+)
+  (setf (arm64-cpu-gic-target-mask (local-cpu)) (gic-cpu-target-mask)))
 
 (defun gic-cpu-target-mask ()
   (ldb (byte 8 0) (gic-dist-reg +gicd-itargetsr0+)))

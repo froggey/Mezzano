@@ -60,7 +60,9 @@ can be reprotected.")
   (cons-allocation-count 0)
   (cons-fast-path-hits 0)
   (general-allocation-count 0)
-  (general-fast-path-hits 0))
+  (general-fast-path-hits 0)
+  ;; True when this CPU is running its idle thread; updated under *GLOBAL-THREAD-LOCK*.
+  (idle-p nil))
 
 (defstruct (thread
              (:area :wired)
@@ -334,6 +336,35 @@ Interrupts must be off and the global thread lock must be held."
                     ;; Fall back on idle.
                     (local-cpu-idle-thread))))))))
 
+(defun wake-cpu-for-thread (thread)
+  "Wake one idle remote CPU with a directed IPI, or fall back to broadcast
+when all eligible remote CPUs are busy."
+  (ensure-interrupts-disabled)
+  (ensure-global-thread-lock-held)
+  (when (null (cdr *cpus*))
+    (return-from wake-cpu-for-thread))
+  (when (and *world-stopper*
+             (not (eql thread *world-stopper*))
+             (not (eql (thread-priority thread) :supervisor)))
+    (return-from wake-cpu-for-thread))
+  (let ((self-cpu (local-cpu)))
+    ;; Match the temporary ARM64 BSP-only workaround in POP-RUN-QUEUE
+    ;; and %UPDATE-RUN-QUEUE.
+    #+arm64
+    (when (or *world-stopper*
+              (eql (thread-priority thread) :supervisor))
+      (when (not (eql self-cpu *bsp-cpu*))
+        (setf (cpu-idle-p *bsp-cpu*) nil)
+        (send-wakeup-ipi-to-cpu *bsp-cpu*))
+      (return-from wake-cpu-for-thread))
+    (dolist (cpu *cpus*)
+      (when (and (not (eql cpu self-cpu))
+                 (cpu-idle-p cpu))
+        (setf (cpu-idle-p cpu) nil)
+        (send-wakeup-ipi-to-cpu cpu)
+        (return-from wake-cpu-for-thread))))
+  (broadcast-wakeup-ipi))
+
 (defun update-run-queue ()
   "Return the current thread to the run queue, if required and pick a new thread to run."
   (ensure-global-thread-lock-held)
@@ -343,6 +374,7 @@ Interrupts must be off and the global thread lock must be held."
     (let ((next (%update-run-queue)))
       (ensure (eql (thread-state next) :runnable) "Switching to thread " next " with bad state " (thread-state next))
       (setf (thread-state next) :active)
+      (setf (cpu-idle-p (local-cpu)) (eql next (local-cpu-idle-thread)))
       #+x86-64
       (when (<= (car sys.int::*exception-stack*)
                 (thread-stack-pointer next)
@@ -532,7 +564,8 @@ Interrupts must be off and the global thread lock must be held."
         (setf (thread-global-prev *all-threads*) thread
               (thread-global-next thread) *all-threads*
               (thread-global-prev thread) nil
-              *all-threads* thread)))
+              *all-threads* thread)
+        (wake-cpu-for-thread thread)))
     thread))
 
 ;; MAKE-THREAD arranges for new threads to call this function with the thread's
@@ -772,7 +805,7 @@ not and WAIT-P is false."
           "Thread " thread " not sleeping.")
   (setf (thread-state thread) :runnable)
   (push-run-queue thread)
-  (broadcast-wakeup-ipi))
+  (wake-cpu-for-thread thread))
 
 (defun initialize-initial-thread ()
   "Called very early after boot to reset the initial thread."
