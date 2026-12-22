@@ -783,19 +783,22 @@ mapped, then the entry will be NIL."
 ;;; read-held, so append requires an additional lock.
 ;;; All other accesses to the replacement list are perfomed with the
 ;;; full *VM-LOCK* write-held so don't need to lock.
-(defun append-to-page-replacement-list (frame)
-  (safe-without-interrupts (frame)
+(defun append-chain-to-page-replacement-list (first-frame last-frame)
+  (safe-without-interrupts (first-frame last-frame)
     (with-place-spinlock (*page-replacement-list-lock*)
       (cond (*page-replacement-list-head*
-             (setf (physical-page-frame-next *page-replacement-list-tail*) frame
-                   (physical-page-frame-prev frame) *page-replacement-list-tail*
-                   (physical-page-frame-next frame) nil
-                   *page-replacement-list-tail* frame))
+             (setf (physical-page-frame-next *page-replacement-list-tail*) first-frame
+                   (physical-page-frame-prev first-frame) *page-replacement-list-tail*
+                   (physical-page-frame-next last-frame) nil
+                   *page-replacement-list-tail* last-frame))
             (t
-             (setf *page-replacement-list-head* frame
-                   *page-replacement-list-tail* frame
-                   (physical-page-frame-next frame) nil
-                   (physical-page-frame-prev frame) nil))))))
+             (setf *page-replacement-list-head* first-frame
+                   *page-replacement-list-tail* last-frame
+                   (physical-page-frame-prev first-frame) nil
+                   (physical-page-frame-next last-frame) nil))))))
+
+(defun append-to-page-replacement-list (frame)
+  (append-chain-to-page-replacement-list frame frame))
 
 (defun remove-from-page-replacement-list (frame)
   (ensure (rw-lock-write-held-p *vm-lock*))
@@ -911,6 +914,109 @@ mapped, then the entry will be NIL."
   (with-rw-lock-write (*vm-lock*)
     (wait-for-page-unlocked address writep)))
 
+(defconstant +pager-fast-path-zero-cluster-pages+ 16)
+(defconstant +pager-fast-path-free-reserve-min+ 512)
+
+(defun spurious-page-fault-p (pte-value block-info writep)
+  (and (pte-page-present-p pte-value)
+       (or (not writep)
+           (pte-page-writable-p pte-value)
+           (and (not (pte-page-copy-on-write-p pte-value))
+                (block-info-writable-p block-info)
+                (block-info-track-dirty-p block-info)))))
+
+(defun fast-path-zero-cluster-count (page-addr pte bme block-info writep)
+  (cond ((and writep
+              (block-info-writable-p block-info)
+              (not (block-info-track-dirty-p block-info))
+              (> *n-free-physical-pages*
+                 (max +pager-fast-path-free-reserve-min+
+                      (ash *n-total-physical-pages* -5))))
+         ;; Stay inside the current 2 MiB L1/BML1 page table (which also divides
+         ;; the 4 MiB +ALLOCATION-MINIMUM-ALIGNMENT+ region boundary).
+         (let* ((pages-in-l1 (- 512 (address-l1-bits page-addr)))
+                (limit (min +pager-fast-path-zero-cluster-pages+ pages-in-l1))
+                (run 1))
+           (loop for i from 1 below limit
+                 for entry = (sys.int::memref-unsigned-byte-64 bme i)
+                 while (and (not (zerop (block-info-block-id entry)))
+                            (block-info-present-p entry)
+                            (block-info-zero-fill-p entry)
+                            (block-info-writable-p entry)
+                            (not (block-info-track-dirty-p entry))
+                            (not (pte-page-present-p (page-table-entry pte i))))
+                 do (incf run))
+           (ash 1 (1- (integer-length run)))))
+        (t 1)))
+
+(defun map-fast-path-zero-cluster (fault-address page-addr pte bme block-info writep)
+  (let* ((count (fast-path-zero-cluster-count page-addr pte bme block-info writep))
+         (frame (allocate-physical-pages count :type :active)))
+    (when (and (not frame) (> count 1))
+      (setf count 1
+            frame (allocate-physical-pages 1 :type :active)))
+    (when (not frame)
+      (return-from map-fast-path-zero-cluster nil))
+    (sys.int::%fill-words (convert-to-pmap-address (ash frame 12))
+                          0
+                          (* count 512))
+    ;; Mark sub-frames :active so every mapped or partially-released frame has a valid PFIV type.
+    (loop for i from 1 below count
+          do (setf (physical-page-frame-type (+ frame i)) :active))
+    ;; CAS loop to install the faulting page (index 0).
+    (loop
+       (let ((pte-value (page-table-entry pte 0)))
+         (when (pte-page-present-p pte-value)
+           (release-physical-pages frame count)
+           (cond ((spurious-page-fault-p pte-value block-info writep)
+                  (flush-tlb-single fault-address)
+                  (return-from map-fast-path-zero-cluster t))
+                 (t
+                  (return-from map-fast-path-zero-cluster nil))))
+         ;; Mark dirty so snapshotter & swap know the zero-fill flag was cleared.
+         (when (eql (sys.int::cas (page-table-entry pte 0)
+                                  pte-value
+                                  (make-pte frame
+                                            :writable (and (block-info-writable-p block-info)
+                                                           (not (block-info-track-dirty-p block-info)))
+                                            :dirty t))
+                    pte-value)
+           (return))))
+    (setf (physical-page-frame-block-id frame) (block-info-block-id block-info)
+          (physical-page-virtual-address frame) page-addr
+          (sys.int::memref-unsigned-byte-64 bme 0)
+          (logand block-info (lognot sys.int::+block-map-zero-fill+)))
+    ;; Install remaining prefaulted pages in the cluster.
+    (let ((mapped 1))
+      (loop for i from 1 below count
+            for entry = (sys.int::memref-unsigned-byte-64 bme i)
+            for pte-value = (page-table-entry pte i)
+            while (and (not (pte-page-present-p pte-value))
+                       (block-info-zero-fill-p entry)
+                       (eql (sys.int::cas (page-table-entry pte i)
+                                          pte-value
+                                          (make-pte (+ frame i) :writable t :dirty t))
+                            pte-value))
+            do (let ((f (+ frame i)))
+                 (setf (physical-page-frame-block-id f) (block-info-block-id entry)
+                       (physical-page-virtual-address f) (+ page-addr (* i +4k-page-size+))
+                       (sys.int::memref-unsigned-byte-64 bme i)
+                       (logand entry (lognot sys.int::+block-map-zero-fill+))
+                       (physical-page-frame-next (1- f)) f
+                       (physical-page-frame-prev f) (1- f))
+                 (incf mapped)))
+      (append-chain-to-page-replacement-list frame (+ frame (1- mapped)))
+      ;; Release any unmapped tail frames if another CPU raced on a later page.
+      (loop for i from mapped below count
+            do (release-physical-pages (+ frame i) 1)))
+    ;; Play a little fast & loose with TLB shootdown here.
+    ;; The fast path runs on the exception stack with interrupts
+    ;; disabled. TLB shootdown requires interrupts to be enabled.
+    ;; At this point all other CPUs should know that these entries are non-present,
+    ;; so the worst case is that a spurious page fault is taken.
+    (flush-tlb-single fault-address)
+    t))
+
 ;; Fast path, called from the page-fault handler.
 ;; If the *VM-LOCK* is not write-taken,
 ;; and the page tables for the address have already been allocated,
@@ -923,8 +1029,11 @@ mapped, then the entry will be NIL."
 ;; swapped out, or wait for the new data to be swapped in.
 (defun wait-for-page-fast-path (fault-address writep)
   (with-rw-lock-read (*vm-lock* :wait-p nil)
-    (let ((pte (get-pte-for-address fault-address nil))
-          (block-info (block-info-for-virtual-address fault-address)))
+    (let* ((pte (get-pte-for-address fault-address nil))
+           (bme (block-info-for-virtual-address-1 fault-address nil))
+           (block-info (and bme (sys.int::memref-unsigned-byte-64 bme 0))))
+      (when (and block-info (zerop (block-info-block-id block-info)))
+        (setf block-info nil))
       ;; GC write barrier.
       ;; If a read-only non-COW page is written to then set the appropriate
       ;; card table entry and make the page writable again.
@@ -956,74 +1065,20 @@ mapped, then the entry will be NIL."
         (setf (sys.int::card-table-dirty-gen fault-address) 0)
         (flush-tlb-single fault-address)
         (return-from wait-for-page-fast-path t))
-      ;; Pager fast zero page mapping.
-      ;; If a page is non-present in the page table and marked
-      ;; as zero-fill in the block map, then allocate, zero and map it.
-      ;; This is also where spurious faults are detected and ignored. These can
-      ;; occur when another thread updates the page tables while we're
-      ;; handling this fault.
-      ;; Other threads will set the zero fill flag to 0 if they install a
-      ;; page themselves.
+      ;; Pager fast zero page mapping and spurious-fault detection.
       (when (and pte
                  block-info
                  (block-info-present-p block-info))
-        ;; Optimistically allocate a frame to map.
-        (let ((frame (allocate-physical-pages 1 :type :active)))
-          (when frame
-            ;;(debug-print-line "Optimistic zero page fast path for " fault-address)
-            (let ((page-addr (convert-to-pmap-address (ash frame 12))))
-              (zeroize-page page-addr)
-              ;; CAS loop to try to install our frame.
-              (loop
-                 (let ((pte-value (page-table-entry pte)))
-                   (when (or (pte-page-present-p pte-value)
-                             (not (block-info-zero-fill-p block-info)))
-                     ;; Give up.
-                     (release-physical-pages frame 1)
-                     ;; For a fault to be spurious the page must be present
-                     ;; and one of the following must be true:
-                     ;; 1) the access was a read
-                     ;; 2) the page is writable
-                     ;; 3) the page is not-cow, the block is
-                     ;;    writable and track-dirty.
-                     (cond ((and (pte-page-present-p pte-value)
-                                 (or (not writep)
-                                     (pte-page-writable-p pte-value)
-                                     (and (not (pte-page-copy-on-write-p pte-value))
-                                          (block-info-writable-p block-info)
-                                          (block-info-track-dirty-p block-info))))
-                            (flush-tlb-single fault-address)
-                            (return-from wait-for-page-fast-path t))
-                           (t
-                            (return))))
-                   ;; Stuff the page in now.
-                   ;; Mark the page as dirty to make sure the snapshotter & swap code know to swap it out.
-                   ;; The zero fill flag in the block map was cleared, but the on-disk data doesn't reflect that.
-                   ;; This sets the dirty bits in the page tables properly.
-                   (when (eql (sys.int::cas (page-table-entry pte)
-                                            pte-value
-                                            (make-pte frame
-                                                      :writable (and (block-info-writable-p block-info)
-                                                                     (not (block-info-track-dirty-p block-info)))
-                                                      :dirty t))
-                              pte-value)
-                     ;; Success! Our page was mapped. Now finish up.
-                     (setf (physical-page-frame-block-id frame) (block-info-block-id block-info)
-                           (physical-page-virtual-address frame) (logand fault-address (lognot (1- +4k-page-size+))))
-                     (append-to-page-replacement-list frame)
-                     ;; Clear the zero-fill flag.
-                     ;; We set the PTE so this is our page. Other threads won't write
-                     ;; to the block map for this address so additional locking isn't needed.
-                     (set-address-flags fault-address (logand block-info
-                                                              sys.int::+block-map-flag-mask+
-                                                              (lognot sys.int::+block-map-zero-fill+)))
-                     ;; Play a little fast & loose with TLB shootdown here.
-                     ;; The fast path runs on the exception stack with interrupts
-                     ;; disabled. TLB shootdown requires interrupts to be enabled.
-                     ;; At this point all other CPUs should know that this entry is non-present,
-                     ;; so the worst case is that a spurious page fault is taken.
-                     (flush-tlb-single fault-address)
-                     (return-from wait-for-page-fast-path t)))))))))))
+        (let ((pte-value (page-table-entry pte 0)))
+          (cond ((pte-page-present-p pte-value)
+                 (when (spurious-page-fault-p pte-value block-info writep)
+                   (flush-tlb-single fault-address)
+                   (return-from wait-for-page-fast-path t)))
+                ((block-info-zero-fill-p block-info)
+                 (return-from wait-for-page-fast-path
+                   (map-fast-path-zero-cluster fault-address
+                                               (logand fault-address (lognot (1- +4k-page-size+)))
+                                               pte bme block-info writep)))))))))
 
 (defun wait-for-page-via-interrupt (interrupt-frame address writep ist-state)
   "Called by the page fault handler when a page fault occurs.
