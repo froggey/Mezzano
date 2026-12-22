@@ -276,26 +276,23 @@ Returns NIL if the entry is missing and ALLOCATE is false."
                   sys.int::+block-map-committed+
                   flags))))
 
-(defun release-block-at-virtual-address (address)
-  ;; Update the block info for this address.
-  (let ((bme-addr (block-info-for-virtual-address-1 address)))
-    (when (or (not bme-addr)
-              (zerop (sys.int::memref-unsigned-byte-64 bme-addr 0)))
+(defun release-block-at-bme (address bme-base index)
+  (let ((bme (sys.int::memref-unsigned-byte-64 bme-base index)))
+    (when (zerop bme)
       (panic "Block " address " entry is zero or not allocated!"))
-    (let* ((bme (sys.int::memref-unsigned-byte-64 bme-addr 0))
-           (block-id (block-info-block-id bme)))
+    (let ((block-id (block-info-block-id bme)))
       (cond ((block-info-committed-p bme)
              (cond ((not (eql block-id sys.int::+block-map-id-lazy+))
                     (store-free block-id 1))
                    (t
                     (decf *store-fudge-factor*))))
             (t
-             #+(or)(debug-print-line "Block " (sys.int::memref-unsigned-byte-64 bme-addr 0) " vaddr " address " is uncommitted.")
+             #+(or)(debug-print-line "Block " bme " vaddr " address " is uncommitted.")
              (ensure (not (eql block-id sys.int::+block-map-id-lazy+))
                      "Tried to release non-committed deferred block.")
              (store-deferred-free block-id 1)
              (decf *store-fudge-factor*)))
-      (setf (sys.int::memref-unsigned-byte-64 bme-addr 0) 0))))
+      (setf (sys.int::memref-unsigned-byte-64 bme-base index) 0))))
 
 (defun set-address-flags (address flags)
   ;; Update the block info for this address.
@@ -340,11 +337,36 @@ Caller must hold *VM-LOCK* for write."
     (t
      (panic "Releasing page " frame " with bad type " (physical-page-frame-type frame)))))
 
+(defun release-physical-page-run (base count)
+  ;; Decompose [BASE, BASE + COUNT) into maximal aligned power-of-2 buddy blocks.
+  (let ((max-step (ash 1 (1- +n-32-bit-physical-buddy-bins+))))
+    (loop while (plusp count)
+          do (let* ((align (if (zerop base)
+                               max-step
+                               (logand base (- base))))
+                    (step (min align
+                               (ash 1 (1- (integer-length count)))
+                               max-step)))
+               (release-physical-pages base step)
+               (incf base step)
+               (decf count step)))))
+
 (defun release-retired-frames (head)
+  ;; Coalesce contiguous descending or ascending runs on HEAD into buddy releases.
   (loop while head
-        do (let ((next (physical-page-frame-next head)))
-             (release-physical-pages head 1)
-             (setf head next))))
+        do (let ((base head)
+                 (end head)
+                 (next (physical-page-frame-next head)))
+             (cond ((and next (eql next (1- base)))
+                    (loop while (and next (eql next (1- base)))
+                          do (setf base next
+                                   next (physical-page-frame-next base))))
+                   ((and next (eql next (1+ end)))
+                    (loop while (and next (eql next (1+ end)))
+                          do (setf end next
+                                   next (physical-page-frame-next end)))))
+             (setf head next)
+             (release-physical-page-run base (1+ (- end base))))))
 
 (defun pager-rpc (fn &optional arg1 arg2 arg3)
   (without-footholds
@@ -480,22 +502,42 @@ Caller must hold *VM-LOCK* for write."
                  "Range not aligned.")))
   (pager-rpc 'release-memory-range-in-pager base length))
 
+(defmacro do-l1-chunks ((start chunk-pages base length) &body body)
+  "Walk a page-aligned [BASE, BASE + LENGTH) range in 2 MiB L1/BML1 chunks."
+  (let ((end (gensym "END"))
+        (size (gensym "SIZE")))
+    `(let* ((,start ,base)
+            (,end (+ ,start ,length)))
+       (loop while (< ,start ,end)
+             do (let* ((,size (min (- ,end ,start)
+                                   (- +2m-page-size+ (logand ,start (1- +2m-page-size+)))))
+                       (,chunk-pages (ash ,size -12)))
+                  ,@body
+                  (incf ,start ,size))))))
+
 (defun retire-memory-range-ptes (base length retired allow-wired stackp)
   (ensure (rw-lock-write-held-p *vm-lock*))
   (let ((need-shootdown nil))
-    (dotimes (i (truncate length #x1000))
-      (let ((pte (get-pte-for-address (+ base (* i #x1000)) nil)))
-        (when (and pte (page-present-p pte 0))
-          (setf need-shootdown t
-                retired (retire-vm-page (ash (pte-physical-address (page-table-entry pte 0)) -12)
-                                        retired allow-wired stackp)
-                (page-table-entry pte 0) 0))))
+    (do-l1-chunks (start chunk-pages base length)
+      (let ((pte-base (get-pte-for-address start nil)))
+        (when pte-base
+          (dotimes (i chunk-pages)
+            (let ((pte (page-table-entry pte-base i)))
+              (when (pte-page-present-p pte)
+                (setf need-shootdown t
+                      retired (retire-vm-page (ash (pte-physical-address pte) -12)
+                                              retired allow-wired stackp)
+                      (page-table-entry pte-base i) 0)))))))
     (values retired need-shootdown)))
 
 (defun release-memory-range-blocks (base length)
   (ensure (rw-lock-write-held-p *vm-lock*))
-  (dotimes (i (truncate length #x1000))
-    (release-block-at-virtual-address (+ base (* i #x1000)))))
+  (do-l1-chunks (start chunk-pages base length)
+    (let ((bme-base (block-info-for-virtual-address-1 start)))
+      (when (not bme-base)
+        (panic "Block " start " entry is zero or not allocated!"))
+      (dotimes (i chunk-pages)
+        (release-block-at-bme (+ start (* i +4k-page-size+)) bme-base i)))))
 
 (defun release-memory-range-in-pager (base length ignore3)
   (declare (ignore ignore3))
@@ -542,39 +584,45 @@ Caller must hold *VM-LOCK* for write."
                                               sys.int::+block-map-track-dirty+)))))
   (pager-rpc 'protect-memory-range-in-pager base length flags))
 
+(defun protect-pte (pte-base index pte new-entry retired)
+  (let ((pte-addr (+ pte-base (* index 8))))
+    (cond ((or (not (block-info-present-p new-entry))
+               (block-info-zero-fill-p new-entry))
+           ;; Page going away, but it's ok. It'll be back, zero-filled.
+           (setf (page-table-entry pte-base index) 0)
+           (retire-vm-page (ash (pte-physical-address pte) -12) retired nil nil))
+          ((and (block-info-writable-p new-entry)
+                (not (block-info-track-dirty-p new-entry))
+                (not (pte-page-copy-on-write-p pte)))
+           (update-pte pte-addr :writable t)
+           retired)
+          (t
+           (update-pte pte-addr :writable nil)
+           retired))))
+
 (defun protect-memory-range-in-pager (base length flags)
   (pager-log-op "Protect range " base "-" (+ base length) "  " flags)
   (with-rw-lock-write (*vm-lock*)
-    (let ((retired nil)
+    (let ((clear-mask (lognot (logior sys.int::+block-map-present+
+                                      sys.int::+block-map-writable+
+                                      sys.int::+block-map-track-dirty+)))
+          (retired nil)
           (need-shootdown nil))
-      (dotimes (i (truncate length #x1000))
-        (let* ((address (+ base (* i #x1000)))
-               (block-info (or (block-info-for-virtual-address address)
-                               (panic "Virtual address " address " not mapped??")))
-               (page-flags (logior (logand block-info
-                                           ;; Clear bits.
-                                           (lognot (logior sys.int::+block-map-present+
-                                                           sys.int::+block-map-writable+
-                                                           sys.int::+block-map-track-dirty+)))
-                                   flags))
-               (pte (get-pte-for-address address nil)))
-          (set-address-flags address page-flags)
-          (when (and pte (page-present-p pte 0))
-            (setf need-shootdown t)
-            (cond ((or (not (block-info-present-p page-flags))
-                       (block-info-zero-fill-p page-flags))
-                   ;; Page going away, but it's ok. It'll be back, zero-filled.
-                   (setf retired (retire-vm-page (ash (pte-physical-address (page-table-entry pte 0)) -12)
-                                                 retired nil nil)
-                         (page-table-entry pte 0) 0))
-                  ((and (block-info-writable-p page-flags)
-                        (not (block-info-track-dirty-p page-flags))
-                        (not (page-copy-on-write-p pte)))
-                   ;; Mark writable.
-                   (update-pte pte :writable t))
-                  (t
-                   ;; Mark read-only.
-                   (update-pte pte :writable nil))))))
+      (do-l1-chunks (start chunk-pages base length)
+        (let ((bme-base (block-info-for-virtual-address-1 start))
+              (pte-base (get-pte-for-address start nil)))
+          (when (not bme-base)
+            (panic "Virtual address " start " not mapped??"))
+          (loop for i below chunk-pages
+                for entry = (sys.int::memref-unsigned-byte-64 bme-base i)
+                do (when (zerop (block-info-block-id entry))
+                     (panic "Virtual address " (+ start (* i +4k-page-size+)) " not mapped??"))
+                   (let ((new-entry (logior (logand entry clear-mask) flags))
+                         (pte (and pte-base (page-table-entry pte-base i))))
+                     (setf (sys.int::memref-unsigned-byte-64 bme-base i) new-entry)
+                     (when (and pte (pte-page-present-p pte))
+                       (setf need-shootdown t
+                             retired (protect-pte pte-base i pte new-entry retired)))))))
       (when need-shootdown
         (begin-tlb-shootdown)
         (tlb-shootdown-range base length)
