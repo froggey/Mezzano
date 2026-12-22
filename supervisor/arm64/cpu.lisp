@@ -298,21 +298,34 @@ Protected by the world stop lock."
   (loop while (sys.int::atomic *debug-magic-button-hold-variable*))
   (sys.int::atomic-decf *debug-magic-button-ready-variable*))
 
-;; TLB shootdown isn't required as ARM has cross-core TLB invalidation instructions
+(defconstant +tlb-shootdown-batch-size+ 64)
+
+;; ARM64 provides inner-shareable TLBI instructions, so IPI-based shootdown isn't required.
 
 (defun begin-tlb-shootdown ()
+  (ensure (rw-lock-write-held-p *vm-lock*) "VM lock not held when doing TLB shootdown!")
   nil)
 
 (defun tlb-shootdown-single (address)
-  (declare (ignore address))
-  nil)
+  (flush-tlb-single address))
 
 (defun tlb-shootdown-range (base length)
-  (declare (ignore base length))
-  nil)
+  (ensure (>= length 0))
+  (when (plusp length)
+    (let* ((start (align-down base #x1000))
+           (end (align-up (+ base length) #x1000))
+           (pages (ash (- end start) -12)))
+      (cond ((<= pages +tlb-shootdown-batch-size+)
+             (%dsb.ishst)
+             (dotimes (i pages)
+               (%tlbi.vaae1is (ldb (byte 44 12) (+ start (* i #x1000)))))
+             (%dsb.ish)
+             (%isb))
+            (t
+             (flush-tlb))))))
 
 (defun tlb-shootdown-all ()
-  nil)
+  (flush-tlb))
 
 (defun finish-tlb-shootdown ()
   nil)
