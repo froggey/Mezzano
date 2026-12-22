@@ -160,6 +160,10 @@
 (sys.int::defglobal *physical-lock*)
 (sys.int::defglobal *physical-page-exists-hint* 0
   "Most recently matching boot memory map entry; checked again on every lookup.")
+(sys.int::defglobal *n-free-physical-pages*)
+(declaim (type fixnum *n-free-physical-pages*))
+(sys.int::defglobal *n-total-physical-pages*)
+(declaim (type fixnum *n-total-physical-pages*))
 
 ;; Bootloader does everything for us. How kind.
 (defun initialize-physical-allocator ()
@@ -168,7 +172,25 @@
     (setf *physical-lock* :unlocked
           *verbose-physical-allocation* nil))
   ;; Reset on every boot for the current boot memory map.
-  (setf *physical-page-exists-hint* 0))
+  (setf *physical-page-exists-hint* 0)
+  (let ((n-free-pages 0)
+        (total-pages 0))
+    (dotimes (i (n-memory-map-entries))
+      (incf total-pages (truncate (- (memory-map-entry-end i)
+                                     (memory-map-entry-start i))
+                                  +4k-page-size+)))
+    (dotimes (bin +n-32-bit-physical-buddy-bins+)
+      (incf n-free-pages (* (physical-buddy-bin-count
+                             +boot-information-32-bit-physical-buddy-bins-offset+
+                             bin)
+                            (ash 1 bin))))
+    (dotimes (bin +n-64-bit-physical-buddy-bins+)
+      (incf n-free-pages (* (physical-buddy-bin-count
+                             +boot-information-64-bit-physical-buddy-bins-offset+
+                             bin)
+                            (ash 1 bin))))
+    (setf *n-free-physical-pages* n-free-pages
+          *n-total-physical-pages* total-pages)))
 
 (declaim (inline verbose-physical-allocation-p))
 (defun verbose-physical-allocation-p ()
@@ -188,6 +210,7 @@
       (let ((frame (physical-buddy-bin-head buddy-allocator-address avail-bin)))
         (setf (physical-buddy-bin-head buddy-allocator-address avail-bin) (physical-page-frame-next frame))
         (decf (physical-buddy-bin-count buddy-allocator-address avail-bin))
+        (decf *n-free-physical-pages* (ash 1 best-bin))
         (when (physical-page-frame-next frame)
           (setf (physical-page-frame-prev (physical-page-frame-next frame)) nil))
         (when (verbose-physical-allocation-p)
@@ -267,6 +290,7 @@ If MANDATORY-P is non-NIL, it should be a string describing the allocation."
 
 (defun release-physical-pages-1 (page-number n-pages buddy-allocator-address max-order)
   (let ((bin (integer-length (1- n-pages))))
+    (incf *n-free-physical-pages* (ash 1 bin))
     (loop
        (let ((buddy (logxor page-number (ash 1 bin))))
          ;; Is buddy available?
@@ -325,25 +349,7 @@ If MANDATORY-P is non-NIL, it should be a string describing the allocation."
   (values))
 
 (defun physical-memory-statistics ()
-  (safe-without-interrupts ()
-    (let ((n-free-pages 0)
-          (total-pages 0))
-      (with-symbol-spinlock (*physical-lock*)
-        (dotimes (i (n-memory-map-entries))
-          (incf total-pages (truncate (- (memory-map-entry-end i)
-                                         (memory-map-entry-start i))
-                                      +4k-page-size+)))
-        (dotimes (bin +n-32-bit-physical-buddy-bins+)
-          (incf n-free-pages (* (physical-buddy-bin-count
-                                 +boot-information-32-bit-physical-buddy-bins-offset+
-                                 bin)
-                                (ash 1 bin))))
-        (dotimes (bin +n-64-bit-physical-buddy-bins+)
-          (incf n-free-pages (* (physical-buddy-bin-count
-                                 +boot-information-64-bit-physical-buddy-bins-offset+
-                                 bin)
-                                (ash 1 bin)))))
-      (values n-free-pages total-pages))))
+  (values *n-free-physical-pages* *n-total-physical-pages*))
 
 (declaim (inline convert-to-pmap-address))
 (defun convert-to-pmap-address (physical-address)
