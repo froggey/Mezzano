@@ -544,7 +544,8 @@ Returns NIL if the entry is missing and ALLOCATE is false."
                    (release-vm-page (ash (pte-physical-address (page-table-entry pte 0)) -12))
                    (setf (page-table-entry pte 0) 0))
                   ((and (block-info-writable-p page-flags)
-                        (not (block-info-track-dirty-p page-flags)))
+                        (not (block-info-track-dirty-p page-flags))
+                        (not (page-copy-on-write-p pte)))
                    ;; Mark writable.
                    (update-pte pte :writable t))
                   (t
@@ -849,8 +850,7 @@ mapped, then the entry will be NIL."
                                            (lognot sys.int::+block-map-track-dirty+)))
         ;; Remap page read/write.
         (begin-tlb-shootdown)
-        (setf (page-table-entry pte) (make-pte (ash (pte-physical-address (page-table-entry pte)) -12)
-                                               :writable (block-info-writable-p block-info)))
+        (update-pte pte :writable (block-info-writable-p block-info))
         (flush-tlb-single address)
         (tlb-shootdown-single address)
         (finish-tlb-shootdown))
