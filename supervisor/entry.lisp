@@ -52,6 +52,7 @@
 (defconstant +boot-option-video-console+ #x04)
 (defconstant +boot-option-no-detect+ #x08)
 (defconstant +boot-option-no-smp+ #x10)
+(defconstant +boot-option-no-io-apic+ #x20)
 
 (defun boot-uuid (offset)
   (check-type offset (integer 0 15))
