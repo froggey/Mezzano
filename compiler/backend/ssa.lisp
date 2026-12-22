@@ -248,15 +248,10 @@ Virtual registers must be defined exactly once."
       (format t "Converted ~D simple loads.~%" n-simple-loads-converted))
     n-simple-loads-converted))
 
-(defun ssa-convert-locals-locate-defs (backend-function candidate-set)
-  (let ((def-sites-map (make-hash-table :test 'eq))
-        (visited-map (make-hash-table :test 'eq))
-        (binding-bb-map (make-hash-table :test 'eq))
-        (bb-terminators (make-hash-table :test 'eq)))
-    (maphash (lambda (candidate value)
-               (declare (ignore value))
-               (setf (gethash candidate visited-map) (make-hash-table :test 'eq)))
-             candidate-set)
+(defun ssa-convert-locals-locate-defs (backend-function candidate-set n-candidates n-blocks)
+  (let ((def-sites-map (make-hash-table :test 'eq :size (max 8 (* n-candidates 2))))
+        (binding-bb-map (make-hash-table :test 'eq :size (max 8 (* n-candidates 2))))
+        (bb-terminators (make-hash-table :test 'eq :size (max 8 (* n-blocks 2)))))
     ;; Locate basic blocks containing bindings, stores, and block terminators.
     (do* ((inst (first-instruction backend-function)
                 (next-instruction backend-function inst))
@@ -269,34 +264,34 @@ Virtual registers must be defined exactly once."
                           (setf (gethash inst binding-bb-map) current-bb)
                           inst))))
         (when local
-          (let ((visited (gethash local visited-map)))
-            (unless (gethash current-bb visited)
-              (setf (gethash current-bb visited) t)
-              (push current-bb (gethash local def-sites-map))))))
+          ;; current-bb advances monotonically, so duplicates are always at the head.
+          (unless (eq (first (gethash local def-sites-map)) current-bb)
+            (push current-bb (gethash local def-sites-map)))))
       (when (typep inst 'terminator-instruction)
         (setf (gethash current-bb bb-terminators) inst
               current-bb (next-instruction backend-function inst))))
-    (values binding-bb-map def-sites-map visited-map bb-terminators)))
+    (values binding-bb-map def-sites-map bb-terminators)))
 
-(defun ssa-convert-one-local-phi-sites (candidate binding-bb def-sites visited dom dynamic-contour)
+(defun ssa-convert-one-local-phi-sites (candidate binding-bb def-sites visited phi-site-set dom dynamic-contour)
   (when (not *shut-up*)
     (format t "Def sites for ~S: ~:S~%" candidate def-sites))
   (assert binding-bb)
-  (let ((phi-sites '())
-        (phi-site-set (make-hash-table :test 'eq)))
+  (dolist (bb def-sites)
+    (setf (gethash bb visited) candidate))
+  (let ((phi-sites '()))
     (loop
        (when (endp def-sites)
          (return))
        (dolist (frontier (mezzano.compiler.backend.dominance:dominance-frontier dom (pop def-sites)))
-         (when (and (not (gethash frontier phi-site-set))
+         (when (and (not (eq (gethash frontier phi-site-set) candidate))
                     ;; Only care about blocks dominated by the binding.
                     (mezzano.compiler.backend.dominance:dominatep dom binding-bb frontier)
                     ;; And blocks where the variable is live on entry.
                     (member candidate (gethash frontier dynamic-contour)))
-           (setf (gethash frontier phi-site-set) t)
+           (setf (gethash frontier phi-site-set) candidate)
            (push frontier phi-sites)
-           (when (not (gethash frontier visited))
-             (setf (gethash frontier visited) t)
+           (when (not (eq (gethash frontier visited) candidate))
+             (setf (gethash frontier visited) candidate)
              (push frontier def-sites)))))
     phi-sites))
 
@@ -326,126 +321,131 @@ Virtual registers must be defined exactly once."
                                      :variable (bind-local-ast candidate)
                                      :value phi))))))
 
-(defun ssa-convert-locals-rename-values (backend-function converted-set dom debugp)
+(defun ssa-convert-locals-rename-values (backend-function converted-set n-converted dom debugp)
   ;; Walk the dominator tree iteratively to rename all converted locals together.
   (let ((uses (build-use/def-maps backend-function))
-        (current-values (make-hash-table :test 'eq))
+        (current-values (make-hash-table :test 'eq :size (max 8 (* n-converted 2))))
         (remove-me '())
         (stack (list (first-instruction backend-function))))
-    (loop while stack
-          for item = (pop stack)
-          do (cond ((consp item)
-                    ;; Restore shadowed values on exit from a basic block.
-                    (dolist (entry item)
-                      (setf (gethash (car entry) current-values) (cdr entry))))
-                   (t
-                    (let ((saved '()))
-                      (do ((inst item (next-instruction backend-function inst)))
-                          (nil)
-                        (typecase inst
-                          (bind-local-instruction
-                           (when (gethash inst converted-set)
-                             (when debugp
-                               (insert-after backend-function inst
-                                             (make-instance 'debug-bind-variable-instruction
-                                                            :variable (bind-local-ast inst)
-                                                            :value (bind-local-value inst))))
-                             (push (cons inst (gethash inst current-values)) saved)
-                             (setf (gethash inst current-values) (bind-local-value inst))
-                             (push inst remove-me)))
-                          (load-local-instruction
-                           (let ((local (load-local-local inst)))
-                             (when (gethash local converted-set)
-                               (let ((new-value (gethash local current-values))
-                                     (load-value (load-local-destination inst)))
-                                 (dolist (u (gethash load-value uses))
-                                   (replace-all-registers u
-                                                          (lambda (reg)
-                                                            (if (eql reg load-value)
-                                                                new-value
-                                                                reg))))
-                                 (push inst remove-me)))))
-                          (store-local-instruction
-                           (let ((local (store-local-local inst)))
-                             (when (gethash local converted-set)
-                               (when debugp
-                                 (insert-after backend-function inst
-                                               (make-instance 'debug-update-variable-instruction
-                                                              :variable (bind-local-ast local)
-                                                              :value (store-local-value inst))))
-                               (push (cons local (gethash local current-values)) saved)
-                               (setf (gethash local current-values) (store-local-value inst))
-                               (push inst remove-me))))
-                          (unbind-local-instruction
-                           (let ((local (unbind-local-local inst)))
-                             (when (gethash local converted-set)
-                               (when debugp
-                                 (insert-after backend-function inst
-                                               (make-instance 'debug-unbind-variable-instruction
-                                                              :variable (bind-local-ast local))))
-                               (push (cons local (gethash local current-values)) saved)
-                               (remhash local current-values)
-                               (push inst remove-me)))))
-                        (when (typep inst 'terminator-instruction)
-                          (return)))
-                      (when saved
-                        (push saved stack))
-                      (dolist (child (mezzano.compiler.backend.dominance:dominator-tree-children dom item))
-                        (push child stack))))))
+    (flet ((rename-block (bb)
+             (let ((saved '()))
+               (do ((inst bb (next-instruction backend-function inst)))
+                   (nil)
+                 (typecase inst
+                   (bind-local-instruction
+                    (when (gethash inst converted-set)
+                      (when debugp
+                        (insert-after backend-function inst
+                                      (make-instance 'debug-bind-variable-instruction
+                                                     :variable (bind-local-ast inst)
+                                                     :value (bind-local-value inst))))
+                      (push (cons inst (gethash inst current-values)) saved)
+                      (setf (gethash inst current-values) (bind-local-value inst))
+                      (push inst remove-me)))
+                   (load-local-instruction
+                    (let ((local (load-local-local inst)))
+                      (when (gethash local converted-set)
+                        (let ((new-value (gethash local current-values))
+                              (load-value (load-local-destination inst)))
+                          (assert new-value (local inst)
+                                  "Missing SSA value for ~S at ~S" local inst)
+                          (dolist (u (gethash load-value uses))
+                            (replace-all-registers u
+                                                   (lambda (reg)
+                                                     (cond ((eql reg load-value)
+                                                            new-value)
+                                                           (t reg)))))
+                          (push inst remove-me)))))
+                   (store-local-instruction
+                    (let ((local (store-local-local inst)))
+                      (when (gethash local converted-set)
+                        (when debugp
+                          (insert-after backend-function inst
+                                        (make-instance 'debug-update-variable-instruction
+                                                       :variable (bind-local-ast local)
+                                                       :value (store-local-value inst))))
+                        (push (cons local (gethash local current-values)) saved)
+                        (setf (gethash local current-values) (store-local-value inst))
+                        (push inst remove-me))))
+                   (unbind-local-instruction
+                    (let ((local (unbind-local-local inst)))
+                      (when (gethash local converted-set)
+                        (when debugp
+                          (insert-after backend-function inst
+                                        (make-instance 'debug-unbind-variable-instruction
+                                                       :variable (bind-local-ast local))))
+                        (push (cons local (gethash local current-values)) saved)
+                        (remhash local current-values)
+                        (push inst remove-me)))))
+                 (when (typep inst 'terminator-instruction)
+                   (return)))
+               (when saved
+                 (push saved stack))
+               (dolist (child (mezzano.compiler.backend.dominance:dominator-tree-children dom bb))
+                 (push child stack)))))
+      (loop while stack
+            for item = (pop stack)
+            do (cond ((consp item)
+                      ;; Restore shadowed values on exit from a basic block.
+                      (dolist (entry item)
+                        (if (cdr entry)
+                            (setf (gethash (car entry) current-values) (cdr entry))
+                            (remhash (car entry) current-values))))
+                     (t
+                      (rename-block item)))))
     (dolist (inst remove-me)
       (remove-instruction backend-function inst))))
+
+(defun ssa-convert-one-local-phi-sites-valid-p (candidate phi-sites bb-preds bb-terminators)
+  ;; FIXME: Critical edges will prevent phi insertion, need to break them.
+  ;; Work around this by bailing out whenever a phi site's predecessor is
+  ;; terminated by a non-jump.
+  (dolist (bb phi-sites t)
+    (check-type bb label)
+    (dolist (pred (gethash bb bb-preds))
+      (let ((term (gethash pred bb-terminators)))
+        (when (not (typep term 'jump-instruction))
+          (when (not *shut-up*)
+            (format t "Bailing out of conversion for ~S due to non-jump ~S.~%"
+                    candidate term))
+          (return-from ssa-convert-one-local-phi-sites-valid-p nil))))))
 
 (defun ssa-convert-locals (backend-function candidates debugp)
   (multiple-value-bind (basic-blocks bb-preds bb-succs)
       (build-cfg backend-function)
-    (declare (ignore basic-blocks bb-succs))
-    (let ((dom (mezzano.compiler.backend.dominance:compute-dominance backend-function))
-          (dynamic-contour (dynamic-contours backend-function))
-          (candidate-set (make-hash-table :test 'eq))
-          (converted-set (make-hash-table :test 'eq))
-          (n-converted 0))
+    (declare (ignore bb-succs))
+    (let* ((dom (mezzano.compiler.backend.dominance:compute-dominance backend-function))
+           (dynamic-contour (dynamic-contours backend-function))
+           (n-candidates (length candidates))
+           (n-blocks (length basic-blocks))
+           (candidate-set (make-hash-table :test 'eq :size (max 8 (* n-candidates 2))))
+           (converted-set (make-hash-table :test 'eq :size (max 8 (* n-candidates 2))))
+           (visited (make-hash-table :test 'eq :size (max 8 n-blocks)))
+           (phi-site-set (make-hash-table :test 'eq :size (max 8 n-blocks)))
+           (n-converted 0))
       (dolist (candidate candidates)
         (setf (gethash candidate candidate-set) t))
-      (multiple-value-bind (binding-bb-map def-sites-map visited-map bb-terminators)
-          (ssa-convert-locals-locate-defs backend-function candidate-set)
+      (multiple-value-bind (binding-bb-map def-sites-map bb-terminators)
+          (ssa-convert-locals-locate-defs backend-function candidate-set n-candidates n-blocks)
         (dolist (candidate candidates)
           (let ((phi-sites (ssa-convert-one-local-phi-sites
                             candidate
                             (gethash candidate binding-bb-map)
                             (gethash candidate def-sites-map)
-                            (gethash candidate visited-map)
+                            visited
+                            phi-site-set
                             dom
                             dynamic-contour)))
             (when (not *shut-up*)
               (format t "Phi sites for ~S: ~:S~%" candidate phi-sites))
-            ;; FIXME: Critical edges will prevent phi insertion, need to break them.
-            ;; Work around this by bailing out whenever a phi site's predecessor is
-            ;; terminated by a non-jump.
-            (when (block check-phi-sites
-                    (dolist (bb phi-sites t)
-                      (check-type bb label)
-                      (dolist (pred (gethash bb bb-preds))
-                        (let ((term (gethash pred bb-terminators)))
-                          (when (not (typep term 'jump-instruction))
-                            (when (not *shut-up*)
-                              (format t "Bailing out of conversion for ~S due to non-jump ~S.~%"
-                                      candidate term))
-                            (return-from check-phi-sites nil))))))
+            (when (ssa-convert-one-local-phi-sites-valid-p
+                   candidate phi-sites bb-preds bb-terminators)
               (ssa-convert-one-local-insert-phi-nodes
                backend-function candidate bb-preds bb-terminators debugp phi-sites)
               (setf (gethash candidate converted-set) t)
               (incf n-converted)))))
       (when (plusp n-converted)
-        (ssa-convert-locals-rename-values backend-function converted-set dom debugp)
-        ;; Walk through and remove any remaining load instructions associated
-        ;; with converted bindings (e.g. in unreachable blocks).
-        (let ((remove-me '()))
-          (do-instructions (inst backend-function)
-            (when (and (typep inst 'load-local-instruction)
-                       (gethash (load-local-local inst) converted-set))
-              (push inst remove-me)))
-          (dolist (inst remove-me)
-            (remove-instruction backend-function inst))))
+        (ssa-convert-locals-rename-values backend-function converted-set n-converted dom debugp))
       n-converted)))
 
 (defun construct-ssa (backend-function)
