@@ -22,7 +22,8 @@
       (t
        (debug-print-line "No ACPI FADT table detected.")))
     (initialize-cpu)
-    (initialize-io-apics)
+    (when (not (boot-option +boot-option-no-io-apic+))
+      (initialize-io-apics))
     (initialize-platform-time)
     (mezzano.supervisor.intel-8042:probe)
     (initialize-pci)
