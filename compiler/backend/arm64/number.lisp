@@ -1266,6 +1266,33 @@
                                 :source result-unboxed
                                 :destination result))))))
 
+(define-builtin mezzano.runtime::%fast-ub64-integer-length ((integer) result)
+  (let ((integer-unboxed (make-instance 'ir:virtual-register :kind :integer))
+        (zeros (make-instance 'ir:virtual-register :kind :integer))
+        (width (make-instance 'ir:virtual-register :kind :integer))
+        (result-unboxed (make-instance 'ir:virtual-register :kind :integer)))
+    (emit (make-instance 'ir:unbox-unsigned-byte-64-instruction
+                         :source integer
+                         :destination integer-unboxed))
+    (emit (make-instance 'arm64-instruction
+                         :opcode 'lap:clz
+                         :operands (list zeros integer-unboxed)
+                         :inputs (list integer-unboxed)
+                         :outputs (list zeros)))
+    (emit (make-instance 'arm64-instruction
+                         :opcode 'lap:movz
+                         :operands (list width 64)
+                         :inputs nil
+                         :outputs (list width)))
+    (emit (make-instance 'arm64-instruction
+                         :opcode 'lap:sub
+                         :operands (list result-unboxed width zeros)
+                         :inputs (list width zeros)
+                         :outputs (list result-unboxed)))
+    (emit (make-instance 'ir:box-fixnum-instruction
+                         :source result-unboxed
+                         :destination result))))
+
 ;;; Signed-byte 64 arithmetic
 
 (define-builtin mezzano.runtime::%fast-sb64-+ ((lhs rhs) result)

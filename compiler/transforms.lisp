@@ -361,6 +361,11 @@
 (define-fast-ub64-transform-arith-two-arg sys.int::binary-logxor mezzano.runtime::%fast-ub64-logxor :result t)
 (define-fast-ub64-transform-arith-two-arg sys.int::binary-logand mezzano.runtime::%fast-ub64-logand :result t)
 
+(define-transform integer-length ((integer (unsigned-byte 64)))
+    ((:optimize (= safety 0) (= speed 3)))
+  `(the (integer 0 64)
+        (call mezzano.runtime::%fast-ub64-integer-length ,integer)))
+
 ;; The limit on COUNT ensures that the shift count is small enough not to need
 ;; masking.
 (define-transform mezzano.runtime::right-shift ((integer (unsigned-byte 64)) (count (unsigned-byte 6)))

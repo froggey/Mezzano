@@ -980,33 +980,34 @@
 (define-addsub-carry-instruction sbc  1 0)
 (define-addsub-carry-instruction sbcs 1 1)
 
-(defun shifted-mask-p (value)
-  (let ((v (logior value (1- value))))
-    (zerop (logand (1+ v) v))))
-
-(defun count-zeros-from-lsb (value)
-  (assert (not (zerop value)))
-  (let ((count 0))
-    (loop
-       (when (logtest value 1)
-         (return))
-       (setf value (ash value -1))
-       (incf count))
-    count))
-
 (defun encode-bit-mask (imm reg-size)
   (when (minusp imm)
     (setf imm (ldb (byte reg-size 0) imm)))
   ;; Not all zeros or all ones, and within range.
   (assert (< 0 imm (1- (ash 1 reg-size))))
-  ;; Must be a single contiguous run of bits.
-  ;; TODO: Support masks that wrap.
-  (assert (shifted-mask-p imm))
-  (let* ((shift (count-zeros-from-lsb imm))
-         (width (count-zeros-from-lsb (lognot (ash imm (- shift))))))
-    (logior (ash 1 12)
-            (ash (logand (- 64 shift) #x3f) 6)
-            (1- width))))
+  ;; Logical immediates repeat a rotated, nonempty run of ones in a
+  ;; power-of-two element. Choose the smallest repeating element first.
+  (loop for size = 2 then (* size 2)
+        while (<= size reg-size)
+        for mask = (1- (ash 1 size))
+        for element = (logand imm mask)
+        for replicated = (loop with result = 0
+                               for offset from 0 below reg-size by size
+                               do (setf result (logior result
+                                                       (ash element offset)))
+                               finally (return result))
+        when (and (< 0 element mask)
+                  (= imm replicated))
+          do (loop for rotation below size
+                   for rotated = (logand mask (logior (ash element rotation)
+                                                      (ash element (- rotation size))))
+                   when (zerop (logand rotated (1+ rotated)))
+                     do (return-from encode-bit-mask
+                          (logior (if (= size 64) (ash 1 12) 0)
+                                  (ash rotation 6)
+                                  (logand #x3F (- (* size 2)))
+                                  (1- (integer-length rotated))))))
+  (error "Not an encodable ~D-bit logical immediate: ~X." reg-size imm))
 
 (defun encodable-bit-mask-p (imm reg-size)
   (ignore-errors (encode-bit-mask imm reg-size)))
@@ -1091,6 +1092,22 @@
              (ash (register-number rhs) +rm-shift+)
              (ash (register-number lhs) +rn-shift+)
              (ash (register-number dst) +rd-shift+)))
+    (return-from instruction t)))
+
+(define-instruction clz (dst src)
+  (let ((is-64-bit (eql (register-class dst) :gpr-64)))
+    (cond (is-64-bit
+           (check-register-class dst :gpr-64)
+           (check-register-class src :gpr-64 :xzr))
+          (t
+           (check-register-class dst :gpr-32)
+           (check-register-class src :gpr-32 :wzr)))
+    (emit-instruction (logior #x5AC01000
+                              (if is-64-bit
+                                  #x80000000
+                                  #x00000000)
+                              (ash (register-number src) +rn-shift+)
+                              (ash (register-number dst) +rd-shift+)))
     (return-from instruction t)))
 
 (defun emit-conditional-branch (condition target)

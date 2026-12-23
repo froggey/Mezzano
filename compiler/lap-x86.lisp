@@ -331,10 +331,10 @@ Used to make rip-relative addressing line up right.")
                      (setf operand-size-override t)))
           (:gpr-16 (when (/= *cpu-mode* 16)
                      (setf operand-size-override t)))
-          (:gpr-8 (when (extended-8-bit-register-p reg)
-                    (setf force-rex t))
-                  (when (extended-8-bit-register-p r/m-reg)
-                    (setf force-rex t))))
+          (:gpr-8))
+        (when (or (extended-8-bit-register-p reg)
+                  (extended-8-bit-register-p r/m-reg))
+          (setf force-rex t))
         (when (or force-rex rex-w rex-r rex-b)
           (when (register-conflicts-with-rex reg)
             (error "Cannot encode ~S with REX prefix." reg))
@@ -893,15 +893,19 @@ Remaining values describe the effective address: base index scale disp rip-relat
 (define-simple-instruction-with-operand-size cdq #x99 (:gpr-32))
 (define-simple-instruction-with-operand-size cqo #x99 (:gpr-64))
 
-(defmacro define-integer-instruction (name lambda-list (class) &body body)
+(defmacro define-integer-instruction (name lambda-list (class &key exclude-gpr-8) &body body)
   (list* 'progn
          (mapcar (lambda (the-class bitness)
                    `(define-instruction ,(intern (format nil "~A~D" (symbol-name name) bitness))
                         ,lambda-list
                       (let ((,class ,the-class))
                         ,@body)))
-                 '(:gpr-8 :gpr-16 :gpr-32 :gpr-64)
-                 '(8 16 32 64))))
+                 (if exclude-gpr-8
+                     '(:gpr-16 :gpr-32 :gpr-64)
+                     '(:gpr-8 :gpr-16 :gpr-32 :gpr-64))
+                 (if exclude-gpr-8
+                     '(16 32 64)
+                     '(8 16 32 64)))))
 
 (define-integer-instruction test (dst src) (class)
   (let ((width-bit (if (eql class :gpr-8) 0 1)))
@@ -925,6 +929,9 @@ Remaining values describe the effective address: base index scale disp rip-relat
   (when (eql count :cl)
     (modrm class dst src '(#x0F #xAD)))
   (big-shift-imm class dst src count '(#x0F #xAC)))
+
+(define-integer-instruction bsr (dst src) (class :exclude-gpr-8 t)
+  (modrm class src dst '(#x0F #xBD)))
 
 (define-integer-instruction mov (dst src) (class)
   (let ((width-bit (if (eql class :gpr-8) 0 1)))
@@ -1161,7 +1168,8 @@ Remaining values describe the effective address: base index scale disp rip-relat
 (defmacro define-imul (name class)
   `(define-instruction ,name (operand-one &optional operand-two)
      (cond (operand-two
-            (modrm-imm8 ,class operand-one operand-one operand-two #x6B)
+            (unless (reg-class operand-two)
+              (modrm-imm8 ,class operand-one operand-one operand-two #x6B))
             (modrm ,class operand-two operand-one '(#x0F #xAF)))
            (t (modrm-single ,class operand-one #xF7 5)))))
 (define-imul imul16 :gpr-16)

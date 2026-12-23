@@ -478,7 +478,7 @@
 
 (defun conditional-select (context word)
   (declare (ignore context))
-  (let* ((sf (logbitp 31 word))
+  (let* ((sf (ldb (byte 1 31) word))
          (op (logbitp 30 word))
          (s (logbitp 29 word))
          (cond (aref #(:eq :ne :cs :cc :mi :pl :vs :vc :hi :ls :ge :lt :gt :le :al nil)
@@ -508,7 +508,7 @@
 
 (defun add/sub-with-carry (context word)
   (declare (ignore context))
-  (let* ((sf (logbitp 31 word))
+  (let* ((sf (ldb (byte 1 31) word))
          (op (logbitp 30 word))
          (s (logbitp 29 word))
          (rm (decode-gp (ldb +rm+ word) :sf sf))
@@ -522,9 +522,31 @@
                        :operands (list rd rn rm))
         (values nil :add/sub-with-carry))))
 
+(defun data-processing-1-source (context word)
+  (declare (ignore context))
+  (let* ((sf (ldb (byte 1 31) word))
+         (s (logbitp 29 word))
+         (op2 (ldb (byte 5 16) word))
+         (rn (decode-gp (ldb +rn+ word) :sf sf))
+         (rd (decode-gp (ldb +rd+ word) :sf sf))
+         (op (and (not s)
+                  (zerop op2)
+                  (case (ldb (byte 6 10) word)
+                    (0 :rbit)
+                    (1 :rev16)
+                    (2 (if sf :rev32 :rev))
+                    (3 (if sf :rev nil))
+                    (4 'a64:clz)
+                    (5 :cls)))))
+    (if op
+        (make-instance 'arm64-instruction
+                       :opcode op
+                       :operands (list rd rn))
+        (values nil :data-processing-1-source))))
+
 (defun data-processing-3-source (context word)
   (declare (ignore context))
-  (let* ((sf (logbitp 31 word))
+  (let* ((sf (ldb (byte 1 31) word))
          (op54 (ldb (byte 2 29) word))
          (op31 (ldb (byte 3 21) word))
          (o0 (logbitp 15 word))
@@ -546,7 +568,7 @@
         (make-instance 'arm64-instruction
                        :opcode op
                        :operands (list rd rn rm ra))
-           (values nil :data-processing-3-source))))
+        (values nil :data-processing-3-source))))
 
 (defun data-processing-register (context word)
   (let ((op0 (ldb (byte 1 30) word))
@@ -554,9 +576,9 @@
         (op2 (ldb (byte 4 21) word))
         (op3 (ldb (byte 1 11) word)))
     (cond ((and (eql op0 1) (eql op1 1) (eql op2 6))
-           (values nil :data-processing-2-source))
+           (data-processing-1-source context word))
           ((and (eql op0 0) (eql op1 1) (eql op2 6))
-           (values nil :data-processing-1-source))
+           (values nil :data-processing-2-source))
           ((and (eql op1 0) (eql (logand op2 #x8) 0))
            (logical-shifted-register context word))
           ((and (eql op1 0) (eql (logand op2 #x9) 8))

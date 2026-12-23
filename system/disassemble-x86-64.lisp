@@ -784,12 +784,12 @@
     nil
     (decode-movzx8)
     (decode-movzx16)
-    nil ; B8
+    (decode-gv-ev-f3 nil (:popcnt16 :popcnt32 :popcnt64)) ; B8
     nil
     (decode-ev-ib *group-8*)
     (decode-ev-gv sys.lap-x86:btc16 sys.lap-x86:btc32 sys.lap-x86:btc64)
-    nil
-    nil
+    (decode-gv-ev-f3 (:bsf16 :bsf32 :bsf64) (:tzcnt16 :tzcnt32 :tzcnt64))
+    (decode-gv-ev-f3 (sys.lap-x86:bsr16 sys.lap-x86:bsr32 sys.lap-x86:bsr64) (:lzcnt16 :lzcnt32 :lzcnt64))
     (decode-movsx8)
     (decode-movsx16)
     (decode-eb-gb sys.lap-x86:xadd8) ; C0
@@ -980,6 +980,13 @@
 
 (define-modr/m-decoder decode-ev-gv (context info opcode r/m reg)
   (make-instruction opcode r/m reg))
+
+(defun decode-gv-ev-f3 (context info opcodes opcodes-f3)
+  (let ((ops (case (getf info :rep)
+               ((nil) opcodes)
+               (#xF3 opcodes-f3))))
+    (when ops
+      (apply #'decode-gv-ev context info ops))))
 
 (defun decode-ev-sw (context info)
   (multiple-value-bind (reg r/m)

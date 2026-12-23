@@ -1025,6 +1025,39 @@
                                 :source result-unboxed
                                 :destination result))))))
 
+(define-builtin mezzano.runtime::%fast-ub64-integer-length ((integer) result)
+  (let ((integer-unboxed (make-instance 'ir:virtual-register :kind :integer))
+        (result-unboxed (make-instance 'ir:virtual-register :kind :integer))
+        (minus-1 (make-instance 'ir:virtual-register :kind :integer))
+        (scratch-1 (make-instance 'ir:virtual-register :kind :integer))
+        (scratch-2 (make-instance 'ir:virtual-register :kind :integer)))
+    (emit (make-instance 'ir:unbox-unsigned-byte-64-instruction
+                         :source integer
+                         :destination integer-unboxed))
+    (emit (make-instance 'x86-instruction
+                         :opcode 'lap:mov64
+                         :operands (list minus-1 -1)
+                         :inputs nil
+                         :outputs (list minus-1)))
+    (emit (make-instance 'x86-instruction
+                         :opcode 'lap:bsr64
+                         :operands (list scratch-1 integer-unboxed)
+                         :inputs (list integer-unboxed)
+                         :outputs (list scratch-1)))
+    (emit (make-instance 'x86-fake-three-operand-instruction
+                         :opcode 'lap:cmov64z
+                         :result scratch-2
+                         :lhs scratch-1
+                         :rhs minus-1))
+    (emit (make-instance 'x86-fake-three-operand-instruction
+                         :opcode 'lap:add64
+                         :result result-unboxed
+                         :lhs scratch-2
+                         :rhs 1))
+    (emit (make-instance 'ir:box-fixnum-instruction
+                         :source result-unboxed
+                         :destination result))))
+
 ;;; (SIGNED-BYTE 64) operations.
 
 (define-builtin mezzano.runtime::%fast-sb64-+ ((lhs rhs) result)
