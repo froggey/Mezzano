@@ -92,7 +92,8 @@ Virtual registers must be defined exactly once."
                            (insert-before backend-function inst
                                           (make-instance 'debug-update-variable-instruction
                                                          :variable (debug-variable use)
-                                                         :value value)))))))
+                                                         :value value
+                                                         :representation (debug-representation use))))))))
                  (insert-move (phi source dest)
                    ;; Insert a move related to the eventual value of PHI,
                    ;; updating debug info along the way.
