@@ -111,118 +111,289 @@
     (when (eql inst instruction)
       (return t))))
 
-(defun unbox-phis-phi-is-candidate-p (backend-function uses defs bb bb-preds index phi)
-  (declare (ignore uses phi))
-  (flet ((value-type (vreg)
-           (let ((inst (first (gethash vreg defs))))
-             (typecase inst
-               (box-single-float-instruction
-                'single-float)
-               (box-double-float-instruction
-                'double-float)
-               (box-unsigned-byte-64-instruction
-                ':unsigned-byte-64)
-               (box-fixnum-instruction
-                'fixnum)
-               (constant-instruction
-                (typecase (constant-value inst)
-                  (single-float 'single-float)
-                  (double-float 'double-float)
-                  (fixnum 'fixnum)
-                  ((unsigned-byte 64) ':unsigned-byte-64)
-                  (t nil)))
-               (t nil))))
-         (pred-value (pred)
-           (nth index (jump-values (basic-block-terminator backend-function pred)))))
-    (let ((type (value-type (pred-value (first (gethash bb bb-preds))))))
-      (when (and type
-                 (every (lambda (pred)
-                          (let ((other-type (value-type (pred-value pred))))
-                            ;; Do a bit of finagling to get unsigned-byte-64s unboxed
-                            ;; FIXME: This was wrong, fixnum is not a subtype of unsigned-byte-64 (due to negative numbers)
-                            (cond ((eql type 'fixnum)
-                                   (cond ((eql other-type 'fixnum)
-                                          t)
-                                         #+nil((eql other-type ':unsigned-byte-64)
-                                          (setf type ':unsigned-byte-64)
-                                          t)
-                                         (t nil)))
-                                  ((eql type ':unsigned-byte-64)
-                                   (member other-type '(:unsigned-byte-64 #+nil fixnum)))
-                                  (t
-                                   (eql type other-type)))))
-                        (rest (gethash bb bb-preds))))
-        type))))
+(defun collect-phi-inputs (backend-function)
+  "Walk BACKEND-FUNCTION, gathering up all phi nodes and their inputs.
+Returns:
+1. A map from PHIs to a list of their direct inputs, which are always jumps.
+  Inputs in the list are also paired with the jump-value cons representing
+  that phi's definition, to allow for fast updates.
+2. A list of all relevant unbox instructions.
+3. A list of all phi vregs.
+4. A boolean indicating a float box or constant was seen."
+  (let ((inputs (make-hash-table :test 'eq))
+        (phis '())
+        (unboxes '())
+        (floats nil))
+    (do-instructions (inst backend-function)
+      (typecase inst
+        (jump-instruction
+         (loop for phi in (label-phis (jump-target inst))
+               ;; Keep the actual slots in JUMP-VALUES so we can change an edge
+               ;; without finding the terminator and phi index again.
+               for slot on (jump-values inst)
+               when (eql (virtual-register-kind phi) :value)
+                 do (unless (gethash phi inputs)
+                      (push phi phis))
+                    (push (cons inst slot) (gethash phi inputs))))
+        ((or unbox-unsigned-byte-64-instruction
+             unbox-signed-byte-64-instruction
+             unbox-single-float-instruction
+             unbox-double-float-instruction)
+         (push inst unboxes))
+        ((or box-single-float-instruction
+             box-double-float-instruction)
+         (setf floats t))
+        (constant-instruction
+         (when (floatp (constant-value inst))
+           (setf floats t)))))
+    (values inputs unboxes phis floats)))
 
-(defun unbox-phis-1 (backend-function basic-blocks bb-preds)
-  "Attempt to represent phi nodes unboxed."
-  (multiple-value-bind (uses defs)
-      (build-use/def-maps backend-function)
-    (dolist (bb (rest basic-blocks))
-      (loop
-         for index from 0
-         for phi in (label-phis bb)
-         when (eql (virtual-register-kind phi) :value)
-         do
-         ;; If all definitions of this phi are box or constant instructions
-         ;; with the same type, then replace it with a new phi of the
-         ;; appropriate type.
-           (let ((type (unbox-phis-phi-is-candidate-p backend-function uses defs bb bb-preds index phi)))
-             (when (and type
-                        ;; Don't bother if it was a fixnum all along.
-                        (not (eql type 'fixnum)))
-               ;; Insert unbox instructions before every definition of the phi.
-               (dolist (pred (gethash bb bb-preds))
-                 (let* ((term (basic-block-terminator backend-function pred))
-                        (value (nth index (jump-values term)))
-                        (temp (make-instance 'virtual-register
-                                             :kind (ecase type
-                                                     (single-float :single-float)
-                                                     (double-float :double-float)
-                                                     (:unsigned-byte-64 :integer)))))
-                   (insert-before backend-function term
-                                  (make-instance (ecase type
-                                                   (single-float 'unbox-single-float-instruction)
-                                                   (double-float 'unbox-double-float-instruction)
-                                                   (:unsigned-byte-64 'unbox-unsigned-byte-64-instruction))
-                                                 :source value
-                                                 :destination temp))
-                   (setf (nth index (jump-values term)) temp)))
-               ;; Insert box instructions before every use of the phi.
-               ;; Insert before each use to keep new live ranges short.
-               (dolist (user (gethash phi uses))
-                 (let ((temp (make-instance 'virtual-register)))
-                   (insert-before backend-function user
-                                  (make-instance (ecase type
-                                                   (single-float 'box-single-float-instruction)
-                                                   (double-float 'box-double-float-instruction)
-                                                   (:unsigned-byte-64 'box-unsigned-byte-64-instruction))
-                                                 :source phi
-                                                 :destination temp))
-                   (replace-all-registers user
-                                          (lambda (reg)
-                                            (cond ((eql reg phi)
-                                                   temp)
-                                                  (t reg))))))
-               ;; Change the phi kind.
-               (setf (slot-value phi '%kind) (ecase type
-                                               (single-float :single-float)
-                                               (double-float :double-float)
-                                               (:unsigned-byte-64 :integer)))
-               (return-from unbox-phis-1 t))))))
-  nil)
+(defun resolve-phi-input (value defs)
+  "Chase VALUE through moves to find the original definition."
+  (loop for (inst) = (gethash value defs)
+        while (typep inst 'move-instruction)
+        do (setf value (move-source inst))
+        finally (return (values value inst))))
+
+(defun phi-input-types (inst)
+  "Return compatible box types for this instruction."
+  ;; A fixnum only fits in an sb64, not a ub64 due to negatives.
+  (typecase inst
+    (box-single-float-instruction '(single-float))
+    (box-double-float-instruction '(double-float))
+    (box-unsigned-byte-64-instruction '(:unsigned-byte-64))
+    (box-signed-byte-64-instruction '(:signed-byte-64))
+    (box-fixnum-instruction '(fixnum :signed-byte-64))
+    (constant-instruction
+     (typecase (constant-value inst)
+       (single-float '(single-float))
+       (double-float '(double-float))
+       ((and fixnum (integer 0)) '(fixnum :unsigned-byte-64 :signed-byte-64))
+       (fixnum '(fixnum :signed-byte-64))
+       ((unsigned-byte 63) '(:unsigned-byte-64 :signed-byte-64))
+       ((unsigned-byte 64) '(:unsigned-byte-64))
+       ((signed-byte 64) '(:signed-byte-64))))))
+
+(defun collect-phi-web (seed types inputs defs)
+  "Collect every phi and move connected to SEED that is compatible with TYPES.
+A web is compatible if every non-phi/move definition is a box or constant
+with a compatible representation.
+Returns 4 values:
+1. A list containing each phi in the web.
+2. The final resolved representation.
+3. A list of copies in the web, where a phi is indirectly present (via move) in a jump.
+4. A list of edges in the web, an edge is the predecessor jump,
+the slot in the jump sourcing the value, and a bool indicating if a
+fixnum representation is possible at that point.
+
+Degenerate (no producer) webs are ignored, as are webs that can be
+represented uniformly as fixnums, as there is no win from unboxing them."
+  (let ((pending (list seed))
+        (web '())
+        (copies '())
+        (edges '()))
+    (loop while pending
+          for phi = (pop pending)
+          unless (member phi web)
+            do (push phi web)
+               (loop for (jump . slot) in (gethash phi inputs)
+                     do (multiple-value-bind (value def)
+                            (resolve-phi-input (car slot) defs)
+                          (cond ((and (typep def 'label)
+                                      (eql (virtual-register-kind value) :value)
+                                      (gethash value inputs))
+                                 (push value pending)
+                                 (unless (eql value (car slot))
+                                   (push (cons slot value) copies)))
+                                (t
+                                 (let ((possible (phi-input-types def)))
+                                   (setf types (intersection types possible))
+                                   (unless types
+                                     (return-from collect-phi-web nil))
+                                   (push (list jump slot (member 'fixnum possible)) edges)))))))
+    ;; Ignore producer-free cycles and phis that only carry fixnums.
+    (unless (every #'third edges)
+      (assert (endp (rest types)))
+      (values web (first types) copies edges))))
+
+(defun multiple-values-live-on-entry-p (backend-function bb architecture)
+  "Return true if multiple values are live on entry to BB."
+  ;; All predecessors must agree on MV liveness, so we can follow instructions
+  ;; and jumps until we reach a consumer or instruction that requires a
+  ;; single-value context. Jumps are the only MV safe terminator, so
+  ;; it's likely we'll reach a non-safe instruction quickly.
+  (loop with seen = '()
+        for inst = (next-instruction backend-function bb)
+          then (next-instruction backend-function inst)
+        when (consumes-multiple-p inst)
+          return t
+        unless (multiple-value-safe-p inst architecture)
+          return nil
+        when (typep inst 'jump-instruction)
+          do (when (member inst seen)
+               (return t))
+             (push inst seen)
+             (setf inst (jump-target inst))))
+
+(defun phi-box-positions (backend-function users)
+  "Determine the best point where we can insert a box instruction.
+Returns a list of user/insertion positions."
+  (let ((positions '()))
+    ;; Ideally we'd put boxes as close to each use as possible, to keep
+    ;; live ranges of the new boxed values as small as possible.
+    ;; However, within a block there may be fixed physical registers live
+    ;; and it's not safe to insert a box where there's a live physical register.
+    ;; Some box instructions end up making arbitrary calls and clobbering
+    ;; random pregs. Multiple values have a similar issue (they use a bunch of
+    ;; values registers). The IR disallows live physical registers from
+    ;; crossing a basic block boundary, so we can do local analysis to detect
+    ;; live pregs. Start from the terminator, and walk backwards, effectively
+    ;; doing a local liveness analysis pass. Doesn't apply to multiple values,
+    ;; but we can pick this up using MULTIPLE-VALUES-LIVE-ON-ENTRY-P instead.
+    ;;
+    ;; Note: For performance (not correctness!) relies on
+    ;; BUILD-USE/DEF-MAPS lists uses in reverse instruction order, which is not
+    ;; technically guaranteed.
+    (loop while users
+          do (loop with live = '()
+                   with pending = '()
+                   with multiple = nil
+                   for inst = (basic-block-terminator backend-function (first users))
+                     then (prev-instruction backend-function inst)
+                   while (or users pending)
+                   until (typep inst '(or label argument-setup-instruction))
+                   do (when live
+                        (setf live (set-difference live (instruction-outputs inst))))
+                      (dolist (reg (instruction-inputs inst))
+                        (when (keywordp reg)
+                          (pushnew reg live)))
+                      (cond ((typep inst 'jump-instruction)
+                             (setf multiple (multiple-values-live-on-entry-p backend-function (jump-target inst) nil)))
+                            ((consumes-multiple-p inst)
+                             (setf multiple t))
+                            ((not (multiple-value-safe-p inst nil))
+                             (setf multiple nil)))
+                      (when (eql inst (first users))
+                        (push (pop users) pending))
+                      (when (and pending
+                                 (not live)
+                                 (not multiple))
+                        (dolist (user pending)
+                          (push (cons user inst) positions))
+                        (setf pending '()))
+                   finally (when pending
+                             (return-from phi-box-positions nil))))
+    positions))
+
+(defun phi-external-users (phi web uses)
+  "Return a list of all external users (outside the WEB) of PHI.
+Returns a list of normal instructions, and of debug instructions."
+  (loop for user in (gethash phi uses)
+        if (typep user '(or debug-bind-variable-instruction
+                            debug-update-variable-instruction))
+          collect user into debug
+        ;; Only include jumps that include targets outside the web.
+        else when (not (and (typep user 'jump-instruction)
+                            (loop for value in (jump-values user)
+                                  for target in (label-phis (jump-target user))
+                                  always (or (not (eql value phi))
+                                             (member target web)))))
+               collect user into tagged
+        finally (return (values tagged debug))))
+
+(defun unbox-phi-web (backend-function web type copies edges uses defs)
+  ;; Unbox instructions will be inserted just before each jump,
+  ;; check to make sure it's safe to do so before we do.
+  (loop for (jump) in edges
+        when (multiple-values-live-on-entry-p backend-function (jump-target jump) nil)
+          do (return-from unbox-phi-web 0))
+  (let ((boxes '()))
+    ;; Determine locations of box instructions, and bail if the transform is unsafe.
+    (dolist (phi web)
+      (multiple-value-bind (users debug)
+          (phi-external-users phi web uses)
+        (let ((positions (phi-box-positions backend-function users)))
+          (when (and users (endp positions))
+            (return-from unbox-phi-web 0))
+          (push (list phi positions debug) boxes))))
+    (multiple-value-bind (kind unbox-class box-class)
+        (ecase type
+          (single-float
+           (values :single-float 'unbox-single-float-instruction 'box-single-float-instruction))
+          (double-float
+           (values :double-float 'unbox-double-float-instruction 'box-double-float-instruction))
+          (:unsigned-byte-64
+           (values :integer 'unbox-unsigned-byte-64-instruction 'box-unsigned-byte-64-instruction))
+          (:signed-byte-64
+           (values :integer 'unbox-signed-byte-64-instruction 'box-signed-byte-64-instruction)))
+      (loop for (slot . value) in copies
+            do (setf (car slot) value))
+      ;; For a known fixnum, always unbox as a fixnum (not the more expensive ub64/sb64 unbox).
+      (loop for (jump slot fixnump) in edges
+            for temp = (make-instance 'virtual-register :kind kind)
+            do (insert-before backend-function jump
+                              (make-instance (if fixnump 'unbox-fixnum-instruction unbox-class)
+                                             :source (car slot)
+                                             :destination temp))
+               (setf (car slot) temp))
+      (loop for (phi positions debug) in boxes
+            do (setf (slot-value phi '%kind) kind)
+               ;; As in UNBOX-DEBUG-VALUES, describe the raw value directly.
+               ;; A debug update can precede a multiple-value consumer.
+               (dolist (user debug)
+                 (setf (debug-representation user) type))
+               (loop for (user . position) in positions
+                     for temp = (make-instance 'virtual-register)
+                     for box = (make-instance box-class
+                                              :source phi
+                                              :destination temp)
+                     do (insert-before backend-function position box)
+                        ;; A later web may use this box, possibly through
+                        ;; a move.
+                        (setf (gethash temp defs) (list box))
+                        (cond ((typep user 'jump-instruction)
+                               (loop for slot on (jump-values user)
+                                     for target in (label-phis (jump-target user))
+                                     when (and (eql (car slot) phi)
+                                               (not (member target web)))
+                                       do (setf (car slot) temp)))
+                              (t
+                               (replace-all-registers user
+                                                      (lambda (reg)
+                                                        (if (eql reg phi) temp reg))))))))
+    (length web)))
 
 (defun unbox-phis (backend-function)
-  "Attempt to represent phi nodes unboxed."
-  (multiple-value-bind (basic-blocks bb-preds bb-succs)
-      (build-cfg backend-function)
-    (declare (ignore bb-succs))
-    (let ((total 0))
-      ;; UNBOX-PHIS-1 needs to rebuild the use/def map after changing things.
-      (loop
-         until (not (unbox-phis-1 backend-function basic-blocks bb-preds))
-         do (incf total))
-      total)))
+  "Represent connected SSA phis unboxed when their inputs agree."
+  (multiple-value-bind (inputs unboxes phis floatp)
+      (collect-phi-inputs backend-function)
+    (when (or (zerop (hash-table-count inputs))
+              (endp phis)
+              (and (not floatp)
+                   (endp unboxes)))
+      (return-from unbox-phis 0))
+    (multiple-value-bind (uses defs)
+        (build-use/def-maps backend-function)
+      (let ((total 0))
+        (flet ((try-phi (phi types)
+                 (when (and (gethash phi inputs)
+                            (eql (virtual-register-kind phi) :value))
+                   (multiple-value-bind (web type copies edges)
+                       (collect-phi-web phi types inputs defs)
+                     (when web
+                       (incf total (unbox-phi-web backend-function web type copies edges uses defs)))))))
+          ;; Start with unbox instructions, but ensure we keep a
+          ;; uniform type instead of trying to juggle mixed type webs.
+          ;; This is only a problem for integers, where we have
+          ;; 3 possible representations (fixnum, ub64, and sb64).
+          (dolist (inst unboxes)
+            (try-phi (resolve-phi-input (unbox-source inst) defs)
+                     (list (box-type inst))))
+          ;; Float phis have a 1:1 type:representation mapping.
+          (when floatp
+            (dolist (phi phis)
+              (try-phi phi '(single-float double-float)))))
+        total))))
 
 (defun lower-one-local-variable (backend-function binding)
   (let* ((var (bind-local-ast binding))
