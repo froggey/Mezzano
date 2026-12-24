@@ -444,50 +444,47 @@ The resulting code is not in SSA form so this pass must be late in the compiler.
            ((null inst))
         (when (typep inst 'ir:unbox-instruction)
           (let ((dest (ir:unbox-destination inst)))
-            (cond ((endp (gethash dest uses))
-                   ;; Dead post-debug unbox: remove instead of turning into a non-pure x86-instruction.
-                   (ir:remove-instruction backend-function inst))
-                  ((typep dest 'ir:virtual-register)
-                   (let* ((def (single-constant-def (ir:unbox-source inst)))
-                          (val (and def (ir:constant-value def)))
-                          (kind (ir:virtual-register-kind dest))
-                          (replacement
-                           (when def
-                             (typecase inst
-                               (ir:unbox-fixnum-instruction
-                                (when (and (eql kind :integer) (typep val '(signed-byte 63)))
-                                  (load-int dest val)))
-                               (ir:unbox-unsigned-byte-64-instruction
-                                (when (and (eql kind :integer) (typep val '(unsigned-byte 64)))
-                                  (load-int dest val)))
-                               (ir:unbox-signed-byte-64-instruction
-                                (when (and (eql kind :integer) (typep val '(signed-byte 64)))
-                                  (load-int dest val)))
-                               (ir:unbox-double-float-instruction
-                                (when (typep val 'double-float)
-                                  (let ((bits (sys.int::%double-float-as-integer val)))
-                                    (case kind
-                                      (:integer (load-int dest bits))
-                                      (:double-float (load-vector dest 'lap:movq :literal bits))))))
-                               (ir:unbox-single-float-instruction
-                                (when (typep val 'single-float)
-                                  (let ((bits (sys.int::%single-float-as-integer val)))
-                                    (case kind
-                                      (:integer (load-int dest bits))
-                                      (:single-float (load-vector dest 'lap:movd :literal bits))))))
-                               (unbox-mmx-vector-instruction
-                                (when (typep val 'simd:mmx-vector)
-                                  (let ((bits (simd:mmx-vector-value val)))
-                                    (case kind
-                                      (:integer (load-int dest bits))
-                                      (:mmx (load-vector dest 'lap:movq :literal bits))))))
-                               (unbox-sse-vector-instruction
-                                (when (and (eql kind :sse) (typep val 'simd:sse-vector))
-                                  (load-vector dest 'lap:movdqa :literal/128
-                                               (simd:sse-vector-value val))))))))
-                     (when replacement
-                       (ir:insert-before backend-function inst replacement)
-                       (ir:remove-instruction backend-function inst)))))))))))
+            (when (gethash dest uses)
+              (let* ((def (single-constant-def (ir:unbox-source inst)))
+                     (val (and def (ir:constant-value def)))
+                     (kind (ir:virtual-register-kind dest))
+                     (replacement
+                       (when def
+                         (typecase inst
+                           (ir:unbox-fixnum-instruction
+                            (when (and (eql kind :integer) (typep val '(signed-byte 63)))
+                              (load-int dest val)))
+                           (ir:unbox-unsigned-byte-64-instruction
+                            (when (and (eql kind :integer) (typep val '(unsigned-byte 64)))
+                              (load-int dest val)))
+                           (ir:unbox-signed-byte-64-instruction
+                            (when (and (eql kind :integer) (typep val '(signed-byte 64)))
+                              (load-int dest val)))
+                           (ir:unbox-double-float-instruction
+                            (when (typep val 'double-float)
+                              (let ((bits (sys.int::%double-float-as-integer val)))
+                                (case kind
+                                  (:integer (load-int dest bits))
+                                  (:double-float (load-vector dest 'lap:movq :literal bits))))))
+                           (ir:unbox-single-float-instruction
+                            (when (typep val 'single-float)
+                              (let ((bits (sys.int::%single-float-as-integer val)))
+                                (case kind
+                                  (:integer (load-int dest bits))
+                                  (:single-float (load-vector dest 'lap:movd :literal bits))))))
+                           (unbox-mmx-vector-instruction
+                            (when (typep val 'simd:mmx-vector)
+                              (let ((bits (simd:mmx-vector-value val)))
+                                (case kind
+                                  (:integer (load-int dest bits))
+                                  (:mmx (load-vector dest 'lap:movq :literal bits))))))
+                           (unbox-sse-vector-instruction
+                            (when (and (eql kind :sse) (typep val 'simd:sse-vector))
+                              (load-vector dest 'lap:movdqa :literal/128
+                                           (simd:sse-vector-value val))))))))
+                (when replacement
+                  (ir:insert-before backend-function inst replacement)
+                  (ir:remove-instruction backend-function inst))))))))))
 
 (defmethod ir:perform-target-lowering (backend-function (target c:x86-64-target))
   (lower-builtins backend-function))
