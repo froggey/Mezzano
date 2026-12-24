@@ -257,8 +257,7 @@ The bootloader is loaded to #x7C00, so #x7000 should be safe.")
 (sys.int::defglobal *non-quiescent-cpus-remaining*)
 (declaim (type fixnum *non-quiescent-cpus-remaining*))
 
-;; FIXME: quiesce-cpus-for-world-stop and begin-tlb-shootdown both need to
-;; prevent migration across CPUs.
+;; FIXME: quiesce-cpus-for-world-stop needs to prevent migration across CPUs.
 (defun quiesce-cpus-for-world-stop ()
   "Bring all CPUs to a consistent state to stop the world.
 Protected by the world stop lock."
@@ -335,16 +334,33 @@ Protected by the world stop lock."
   (loop while (sys.int::atomic *debug-magic-button-hold-variable*))
   (sys.int::atomic-decf *debug-magic-button-ready-variable*))
 
+(defun magic-button-poll-without-frame ()
+  (when (sys.int::atomic *debug-magic-button-hold-variable*)
+    (sys.int::atomic-decf *debug-magic-button-ready-variable*)
+    (loop while (sys.int::atomic *debug-magic-button-hold-variable*)
+          do (sys.int::cpu-relax))
+    (sys.int::atomic-decf *debug-magic-button-ready-variable*)))
+
 (sys.int::defglobal *tlb-shootdown-in-progress* nil)
+(sys.int::defglobal *tlb-shootdown-irq-state* nil)
 (sys.int::defglobal *busy-tlb-shootdown-cpus*)
 (declaim (type fixnum *busy-tlb-shootdown-cpus*))
+(sys.int::defglobal *tlb-shootdown-base* 0)
+(sys.int::defglobal *tlb-shootdown-pages* 0)
+(declaim (type fixnum *tlb-shootdown-pages*))
 
-;; TODO: This unconditionally invalidates the entire TLB.
-;; Should be more fine-grained.
+(defconstant +tlb-shootdown-batch-size+ 64)
 
 (defun check-tlb-shootdown-not-in-progress ()
   (ensure (not (sys.int::atomic *tlb-shootdown-in-progress*))
           "TLB shootdown in progress!"))
+
+(defun wait-for-tlb-shootdown-cpus ()
+  (loop
+     (when (eql (sys.int::atomic *busy-tlb-shootdown-cpus*) 0)
+       (return))
+     (magic-button-poll-without-frame)
+     (sys.int::cpu-relax)))
 
 (defun begin-tlb-shootdown ()
   "Bring all CPUs to state ready for TLB shootdown.
@@ -352,35 +368,55 @@ TLB shootdown must be protected by the VM lock."
   (ensure (rw-lock-write-held-p *vm-lock*) "VM lock not held when doing TLB shootdown!")
   (ensure (not (sys.int::atomic *tlb-shootdown-in-progress*))
           "TLB shootdown already in progress!")
-  (setf (sys.int::atomic *tlb-shootdown-in-progress*) t)
-  (setf (sys.int::atomic *busy-tlb-shootdown-cpus*) (1- *n-up-cpus*))
-  (broadcast-ipi +ipi-type-fixed+ +tlb-shootdown-ipi-vector+)
-  ;; Wait for other CPUs to reach the handler.
-  (loop
-     (when (eql (sys.int::atomic *busy-tlb-shootdown-cpus*) 0)
-       (return))
-     (sys.int::cpu-relax)))
-
-(defun tlb-shootdown-single (address)
-  (declare (ignore address))
-  (ensure (sys.int::atomic *tlb-shootdown-in-progress*)))
+  ;; Disable local IRQs across the shootdown so this CPU cannot migrate or take
+  ;; a quiesce IPI while holding remote peers in the shootdown IPI handler.
+  (ensure-on-wired-stack)
+  (let ((irq-state (sys.int::%save-irq-state)))
+    (%disable-interrupts)
+    (setf *tlb-shootdown-irq-state* irq-state
+          *tlb-shootdown-base* 0
+          *tlb-shootdown-pages* 0
+          (sys.int::atomic *tlb-shootdown-in-progress*) t
+          (sys.int::atomic *busy-tlb-shootdown-cpus*) (1- *n-up-cpus*))
+    (broadcast-ipi +ipi-type-fixed+ +tlb-shootdown-ipi-vector+)
+    (wait-for-tlb-shootdown-cpus)))
 
 (defun tlb-shootdown-range (base length)
-  (declare (ignore base length))
-  (ensure (sys.int::atomic *tlb-shootdown-in-progress*)))
+  (ensure (sys.int::atomic *tlb-shootdown-in-progress*))
+  (ensure (>= length 0))
+  (when (plusp length)
+    (let* ((start (align-down base #x1000))
+           (end (align-up (+ base length) #x1000))
+           (pages (ash (- end start) -12)))
+      (cond ((<= pages +tlb-shootdown-batch-size+)
+             (cond ((eql *tlb-shootdown-pages* 0)
+                    (setf *tlb-shootdown-base* start
+                          *tlb-shootdown-pages* pages))
+                   (t
+                    (setf *tlb-shootdown-pages* -1)))
+             (dotimes (i pages)
+               (flush-tlb-single (+ start (* i #x1000)))))
+            (t
+             (setf *tlb-shootdown-pages* -1)
+             (flush-tlb))))))
+
+(defun tlb-shootdown-single (address)
+  (tlb-shootdown-range (align-down address #x1000) #x1000))
 
 (defun tlb-shootdown-all ()
-  (ensure (sys.int::atomic *tlb-shootdown-in-progress*)))
+  (ensure (sys.int::atomic *tlb-shootdown-in-progress*))
+  (setf *tlb-shootdown-pages* -1)
+  (flush-tlb))
 
 (defun finish-tlb-shootdown ()
   (ensure (sys.int::atomic *tlb-shootdown-in-progress*))
-  (setf (sys.int::atomic *busy-tlb-shootdown-cpus*) (1- *n-up-cpus*))
-  (setf (sys.int::atomic *tlb-shootdown-in-progress*) nil)
+  (setf (sys.int::atomic *busy-tlb-shootdown-cpus*) (1- *n-up-cpus*)
+        (sys.int::atomic *tlb-shootdown-in-progress*) nil)
   ;; Wait for CPUs to leave the handler.
-  (loop
-     (when (eql (sys.int::atomic *busy-tlb-shootdown-cpus*) 0)
-       (return))
-     (sys.int::cpu-relax)))
+  (wait-for-tlb-shootdown-cpus)
+  (let ((irq-state *tlb-shootdown-irq-state*))
+    (setf *tlb-shootdown-irq-state* nil)
+    (sys.int::%restore-irq-state irq-state)))
 
 (defun tlb-shootdown-ipi-handler (interrupt-frame info)
   (declare (ignore info))
@@ -393,7 +429,13 @@ TLB shootdown must be protected by the VM lock."
      (when (sys.int::atomic *debug-magic-button-hold-variable*)
        (magic-button-ipi-handler-1 interrupt-frame))
      (sys.int::cpu-relax))
-  (flush-tlb)
+  (let ((pages *tlb-shootdown-pages*)
+        (base *tlb-shootdown-base*))
+    (cond ((minusp pages)
+           (flush-tlb))
+          ((plusp pages)
+           (dotimes (i pages)
+             (flush-tlb-single (+ base (* i #x1000)))))))
   (sys.int::atomic-decf *busy-tlb-shootdown-cpus*))
 
 (sys.int::define-lap-function local-cpu (())
@@ -538,7 +580,8 @@ TLB shootdown must be protected by the VM lock."
   (setf *cpus* '()
         *n-up-cpus* 1)
   (setf (sys.int::atomic *debug-magic-button-hold-variable*) nil)
-  (setf (sys.int::atomic *tlb-shootdown-in-progress*) nil)
+  (setf (sys.int::atomic *tlb-shootdown-in-progress*) nil
+        *tlb-shootdown-irq-state* nil)
   (populate-cpu-info *bsp-cpu*
                      (+ (car sys.int::*bsp-wired-stack*) (cdr sys.int::*bsp-wired-stack*))
                      (+ (car sys.int::*exception-stack*) (cdr sys.int::*exception-stack*))
