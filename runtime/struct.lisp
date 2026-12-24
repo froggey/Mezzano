@@ -246,7 +246,50 @@
     (loop with object-layout of-type sys.int::layout = (sys.int::%instance-layout object)
           with compatible of-type simple-vector = (sys.int::layout-compatible object-layout)
           for l across compatible
-            thereis (eq l layout))))
+          do (when (sys.int::layout-obsolete l)
+               (return nil))
+             (when (eq l layout)
+               (return t)))))
+
+(defun sys.int::structure-layout-typep (object layout)
+  "Test if OBJECT is a structure of LAYOUT's class, falling back if obsolete."
+  (declare (optimize (speed 3) (safety 0) (debug 0)))
+  (when (sys.int::instance-p object)
+    (let* ((object-layout (sys.int::%instance-layout object))
+           (compatible (sys.int::layout-compatible object-layout)))
+      (declare (type sys.int::layout object-layout)
+               (type simple-vector compatible))
+      (block done
+        (tagbody
+           (loop for l across compatible
+                 do (when (sys.int::layout-obsolete l)
+                      (go stale))
+                    (when (eq l layout)
+                      (return-from done t)))
+           (when (sys.int::layout-obsolete layout)
+             (go stale))
+           (return-from done nil)
+         stale
+           (return-from done
+             (sys.int::structure-type-p object (sys.int::layout-class layout))))))))
+
+(defun sys.int::make-layout-with-compatible (&key class (hash 0) obsolete heap-size heap-layout area instance-slots parent-layout)
+  (let* ((parent-compatible (if parent-layout
+                                (sys.int::layout-compatible parent-layout)
+                                #()))
+         (compatible (make-array (1+ (length parent-compatible)) :area :wired))
+         (layout (sys.int::make-layout :class class
+                                       :hash hash
+                                       :obsolete obsolete
+                                       :heap-size heap-size
+                                       :heap-layout heap-layout
+                                       :area area
+                                       :instance-slots instance-slots
+                                       :compatible compatible)))
+    (setf (svref compatible 0) layout)
+    (dotimes (i (length parent-compatible))
+      (setf (svref compatible (1+ i)) (svref parent-compatible i)))
+    layout))
 
 (defun sys.int::%allocate-struct (structure-class)
   (when (symbolp structure-class)
@@ -349,7 +392,6 @@
                                                                           collect (sys.int::structure-slot-definition-name slot)
                                                                           collect (sys.int::structure-slot-definition-location slot))
                                                      :area :wired)
-                         ;; TODO
                          :compatible (make-array 0 :area :wired))))
     (setf (sys.int::structure-definition-layout def) layout-object)
     def))

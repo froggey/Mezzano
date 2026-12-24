@@ -966,7 +966,7 @@
                         ,object-sym
                         ',(mezzano.runtime::%make-instance-header
                            (mezzano.clos:class-layout struct-type))))
-                   (structure-layout-compatible-p
+                   (structure-layout-typep
                     ,object-sym
                     ',(mezzano.clos:class-layout struct-type)))))))))
   (when (eql type-specifier 'sequence)
