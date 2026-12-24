@@ -18,9 +18,9 @@ values, so must be executed with `:extra-registers` metadata to indicate livenes
 `RBX`, `R8`, `R9`, `R10`, `R11`, `R12`, and `R13` are all caller-save and are used
 to store Lisp values. The GC will scan these registers.
 
-`R14` contains the constant NIL (equivalent to arm64 x26
+`R14` contains the constant NIL (equivalent to arm64 `x26`).
 
-`R15` is not used or scanned by the GC due to historical reasons.
+`R15` is callee-save and is used to store Lisp values. The GC will scan this register.
 
 The direction flag (`RFLAGS.DF`) must be set to zero (forward) on function
 entry and return. Other flags are caller-save.
@@ -521,9 +521,8 @@ call.
 
 #### x86-64
 
-Only the stack & frame pointers are saved in the thread state. `RIP` is saved on the
-stack, with the stack pointer pointing at it (as if after a call). There are no other
-values on the stack.
+Only the stack & frame pointers are saved in the thread state. Callee-save
+registers and the return address (`RIP`) are saved on the stack.
 
 #### arm64
 

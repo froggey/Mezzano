@@ -8,7 +8,7 @@
    (%outputs :initarg :outputs :reader ir:instruction-outputs)
    (%opcode :initarg :opcode :reader x86-instruction-opcode)
    (%operands :initarg :operands :reader x86-instruction-operands)
-   (%clobbers :initarg :clobbers :reader x86-instruction-clobbers)
+   (%clobbers :initarg :clobbers :accessor x86-instruction-clobbers)
    (%early-clobber :initarg :early-clobber :reader x86-instruction-early-clobber)
    (%prefix :initarg :prefix :reader x86-instruction-prefix))
   (:default-initargs :clobbers '() :early-clobber nil :prefix nil))
@@ -344,7 +344,7 @@
                           :operands (list `(:named-call ,box-function))
                           :inputs (list box-register)
                           :outputs (list :r8)
-                          :clobbers '(:rax :rcx :rdx :rsi :rdi :rbx :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15
+                          :clobbers '(:rax :rcx :rdx :rsi :rdi :rbx :r8 :r9 :r10 :r11 :r12 :r13 :r14
                                       :mm0 :mm1 :mm2 :mm3 :mm4 :mm5 :mm6 :mm7
                                       :xmm0 :xmm1 :xmm2 :xmm3 :xmm4 :xmm5 :xmm6 :xmm7 :xmm8
                                       :xmm9 :xmm10 :xmm11 :xmm12 :xmm13 :xmm14 :xmm15)))
@@ -489,7 +489,21 @@ The resulting code is not in SSA form so this pass must be late in the compiler.
 (defmethod ir:perform-target-lowering (backend-function (target c:x86-64-target))
   (lower-builtins backend-function))
 
+(defun mark-nlx-involved-x86-calls (backend-function)
+  ;; MARK-NLX-INVOLVED-CALLS misses the raw LAP:CALLs emitted for boxing and bignum overflow.
+  (let ((in-nlx-region nil))
+    (ir:do-instructions (inst backend-function)
+      (when (typep inst 'ir:begin-nlx-instruction)
+        (setf in-nlx-region t)
+        (return)))
+    (when in-nlx-region
+      (ir:do-instructions (inst backend-function)
+        (when (and (typep inst 'x86-instruction)
+                   (eql (x86-instruction-opcode inst) 'lap:call))
+          (pushnew :r15 (x86-instruction-clobbers inst)))))))
+
 (defmethod ir:perform-target-lowering-post-ssa (backend-function (target c:x86-64-target))
   (lower-constant-unboxes backend-function)
   (lower-complicated-box-instructions backend-function)
+  (mark-nlx-involved-x86-calls backend-function)
   (lower-fake-three-operand-instructions backend-function))
