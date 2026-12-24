@@ -122,34 +122,30 @@
 (defun pte-physical-address (pte)
   (logand pte +arm64-tte-address-mask+))
 
-(defun update-pte (pte &key (writable nil writablep) (dirty nil dirtyp))
-  (let ((current-entry (page-table-entry pte)))
-    (when writablep
-      (if writable
-          (setf current-entry (logior current-entry +arm64-tte-writable+))
-          (setf current-entry (logand current-entry (lognot +arm64-tte-writable+))))
-      (setf (ldb +arm64-tte-ap+ current-entry)
-            +arm64-tte-ap-pro-una+))
-    (when dirtyp
-      (if dirty
-          (setf current-entry (logior current-entry +arm64-tte-dirty+))
-          (setf current-entry (logand current-entry (lognot +arm64-tte-dirty+)))))
-    (setf (page-table-entry pte) current-entry)))
+(declaim (inline update-pte-bits))
+(defun update-pte-bits (entry writable writablep dirty dirtyp)
+  (when writablep
+    (setf entry (if writable
+                    (logior entry +arm64-tte-writable+)
+                    (logand entry (lognot +arm64-tte-writable+))))
+    (setf (ldb +arm64-tte-ap+ entry)
+          +arm64-tte-ap-pro-una+))
+  (when dirtyp
+    (setf entry (if dirty
+                    (logior entry +arm64-tte-dirty+)
+                    (logand entry (lognot +arm64-tte-dirty+)))))
+  entry)
 
+(defun update-pte (pte &key (writable nil writablep) (dirty nil dirtyp))
+  (loop
+     (let* ((old-entry (page-table-entry pte))
+            (new-entry (update-pte-bits old-entry writable writablep dirty dirtyp)))
+       (when (eql (sys.int::cas (page-table-entry pte) old-entry new-entry) old-entry)
+         (return new-entry)))))
 
 (defun update-pte-atomic (pte pte-value &key (writable nil writablep) (dirty nil dirtyp))
-  (let ((current-entry pte-value))
-    (when writablep
-      (if writable
-          (setf current-entry (logior current-entry +arm64-tte-writable+))
-          (setf current-entry (logand current-entry (lognot +arm64-tte-writable+))))
-      (setf (ldb +arm64-tte-ap+ current-entry)
-            +arm64-tte-ap-pro-una+))
-    (when dirtyp
-      (if dirty
-          (setf current-entry (logior current-entry +arm64-tte-dirty+))
-          (setf current-entry (logand current-entry (lognot +arm64-tte-dirty+)))))
-    (eql (sys.int::cas (page-table-entry pte) pte-value current-entry) pte-value)))
+  (let ((new-entry (update-pte-bits pte-value writable writablep dirty dirtyp)))
+    (eql (sys.int::cas (page-table-entry pte) pte-value new-entry) pte-value)))
 
 (defun pte-page-present-p (pte)
   (logtest +arm64-tte-present+ pte))

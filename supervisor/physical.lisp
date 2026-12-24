@@ -25,6 +25,7 @@
 ;; +2 writeback next (only when waiting for writeback)
 ;; +2 lru next (only when active, not waiting for writeback)
 ;; +2 backing page (only when wired, may be NIL)
+;; +2 retired next (transiently, while retired under *vm-lock* awaiting TLB shootdown)
 ;; +3 freelist prev
 ;; +3 writeback prev
 ;; +3 lru prev

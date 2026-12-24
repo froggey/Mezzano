@@ -88,29 +88,28 @@
 (defun pte-physical-address (pte)
   (logand pte +x86-64-pte-address-mask+))
 
+(declaim (inline update-pte-bits))
+(defun update-pte-bits (entry writable writablep dirty dirtyp)
+  (when writablep
+    (setf entry (if writable
+                    (logior entry +x86-64-pte-write+)
+                    (logand entry (lognot +x86-64-pte-write+)))))
+  (when dirtyp
+    (setf entry (if dirty
+                    (logior entry +x86-64-pte-dirty+)
+                    (logand entry (lognot +x86-64-pte-dirty+)))))
+  entry)
+
 (defun update-pte (pte &key (writable nil writablep) (dirty nil dirtyp))
-  (let ((current-entry (page-table-entry pte)))
-    (when writablep
-      (if writable
-          (setf current-entry (logior current-entry +x86-64-pte-write+))
-          (setf current-entry (logand current-entry (lognot +x86-64-pte-write+)))))
-    (when dirtyp
-      (if dirty
-          (setf current-entry (logior current-entry +x86-64-pte-dirty+))
-          (setf current-entry (logand current-entry (lognot +x86-64-pte-dirty+)))))
-    (setf (page-table-entry pte) current-entry)))
+  (loop
+     (let* ((old-entry (page-table-entry pte))
+            (new-entry (update-pte-bits old-entry writable writablep dirty dirtyp)))
+       (when (eql (sys.int::cas (page-table-entry pte) old-entry new-entry) old-entry)
+         (return new-entry)))))
 
 (defun update-pte-atomic (pte pte-value &key (writable nil writablep) (dirty nil dirtyp))
-  (let ((current-entry pte-value))
-    (when writablep
-      (if writable
-          (setf current-entry (logior current-entry +x86-64-pte-write+))
-          (setf current-entry (logand current-entry (lognot +x86-64-pte-write+)))))
-    (when dirtyp
-      (if dirty
-          (setf current-entry (logior current-entry +x86-64-pte-dirty+))
-          (setf current-entry (logand current-entry (lognot +x86-64-pte-dirty+)))))
-    (eql (sys.int::cas (page-table-entry pte) pte-value current-entry) pte-value)))
+  (let ((new-entry (update-pte-bits pte-value writable writablep dirty dirtyp)))
+    (eql (sys.int::cas (page-table-entry pte) pte-value new-entry) pte-value)))
 
 (defun make-pte (frame &key writable (present t) wired dirty copy-on-write (cache-mode :normal))
   (declare (ignore wired cache-mode))
